@@ -1,6 +1,6 @@
 import { ConflictException, Inject, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { ConnectionsClient, MarketplaceClient, toHttpException } from './marketplace.client.js';
-import { ACCOUNT_PURPOSES, ConnectionsConfig, MarketplaceConfig, type ConnectionsSettings, type MarketplaceSettings } from './marketplace.config.js';
+import { MarketplaceConfig, type MarketplaceSettings } from './marketplace.config.js';
 
 /** Direito do plano (control plane) que libera um marketplace; o serviço `marketplace` confere o mesmo direito e fecha por padrão. */
 export const providerFeature = (slug: string): string => `marketplace.provider.${slug}`;
@@ -153,7 +153,6 @@ export class MarketplaceService {
     private readonly client: MarketplaceClient,
     private readonly connections: ConnectionsClient,
     @Inject(MarketplaceConfig) private readonly cfg: MarketplaceSettings,
-    @Inject(ConnectionsConfig) private readonly ccfg: ConnectionsSettings,
   ) {}
 
   private get enabled(): boolean {
@@ -207,7 +206,7 @@ export class MarketplaceService {
   /**
    * Inicia a autorização de uma conta. Se a oficina mandou as credenciais do app dela, cadastra (ou troca o segredo d)o app antes. Sem credenciais usa o app
    * que já houver: o dela, se cadastrou um, senão o compartilhado da plataforma. O endereço de retorno é registrado sozinho na lista permitida da oficina.
-   * A conta nasce já concedida ao serviço `marketplace` (ele lê e publica com ela).
+   * A conta nasce já concedida a quem o operador marcou para o tipo do conector (concessão padrão do `connections`): o Fixer não diz quem usa a conta.
    */
   connect(orgId: string, provider: string, label: string, creds?: { clientId: string; clientSecret: string }): Promise<Started> {
     return this.call(async () => {
@@ -220,8 +219,6 @@ export class MarketplaceService {
         connector: provider,
         appId: app.id,
         label,
-        consumer: this.ccfg.consumer,
-        purposes: [...ACCOUNT_PURPOSES],
         returnUrl: this.cfg.returnUrl,
       });
     });

@@ -19,12 +19,7 @@ export interface MarketplaceSettings extends ServiceSettings {
 /** O `connections`: apps OAuth, contas e o endereço de retorno. */
 export interface ConnectionsSettings extends ServiceSettings {
   enabled: boolean;
-  /** Quem o `connections` reconhece como usuário das contas (client do serviço `marketplace`): a concessão de cada conta vai para ele. */
-  consumer: string;
 }
-
-/** O que o Fixer pede ao `connections` ao criar uma conta: o marketplace lê e publica com ela. */
-export const ACCOUNT_PURPOSES = ['commerce.read', 'commerce.publish'] as const;
 
 /**
  * Integração com o serviço `marketplace` da plataforma (canais loja → conta, publicação). Opcional: sem URL, credencial e endereço de retorno, a tela de
@@ -55,7 +50,6 @@ export class ConnectionsConfig implements ConnectionsSettings {
   readonly tokenUrl = process.env.CONNECTIONS_TOKEN_URL ?? process.env.MARKETPLACE_TOKEN_URL ?? '';
   readonly clientId = process.env.CONNECTIONS_CLIENT_ID ?? 'fixer-connections';
   readonly clientSecret = process.env.CONNECTIONS_CLIENT_SECRET ?? '';
-  readonly consumer = process.env.CONNECTIONS_CONSUMER ?? 'marketplace-connections';
   readonly timeoutMs = Number(process.env.CONNECTIONS_TIMEOUT_MS ?? 5000);
 
   get enabled(): boolean {

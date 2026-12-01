@@ -51,7 +51,7 @@ describe('ConnectionsClient', () => {
   const http = vi.fn();
   beforeEach(() => http.mockReset());
   const token = () => json(200, { access_token: 'tk', expires_in: 300 });
-  const ccfg: ConnectionsSettings = { enabled: true, baseUrl: 'https://cx.test', tokenUrl: 'https://kc.test/token', clientId: 'fixer-connections', clientSecret: 's4', consumer: 'marketplace-connections', timeoutMs: 1000 };
+  const ccfg: ConnectionsSettings = { enabled: true, baseUrl: 'https://cx.test', tokenUrl: 'https://kc.test/token', clientId: 'fixer-connections', clientSecret: 's4', timeoutMs: 1000 };
 
   it('escrita leva Idempotency-Key e a mesma chave se repete no retry do 401; leitura não leva', async () => {
     http.mockResolvedValueOnce(token()).mockResolvedValueOnce(json(401, {})).mockResolvedValueOnce(token()).mockResolvedValueOnce(json(200, {}));
@@ -73,8 +73,7 @@ describe('MarketplaceService', () => {
   const cx = vi.fn();
   const client = { enabled: true, request: mk } as unknown as MarketplaceClient;
   const connections = { enabled: true, request: cx } as unknown as ConnectionsClient;
-  const ccfg: ConnectionsSettings = { enabled: true, baseUrl: 'https://cx.test', tokenUrl: 'https://kc.test/token', clientId: 'fixer-connections', clientSecret: 's4', consumer: 'marketplace-connections', timeoutMs: 1000 };
-  const service = () => new MarketplaceService(client, connections, cfg, ccfg);
+  const service = () => new MarketplaceService(client, connections, cfg);
   beforeEach(() => {
     mk.mockReset();
     cx.mockReset();
@@ -109,10 +108,10 @@ describe('MarketplaceService', () => {
   const sent = () => cx.mock.calls.map((c) => `${c[1]} ${c[2]}`);
 
   it('desligado: a visão diz "desligado", nada é chamado e as ações recusam com 503', async () => {
-    const off = new MarketplaceService({ enabled: false, request: mk } as never, connections, cfg, ccfg);
+    const off = new MarketplaceService({ enabled: false, request: mk } as never, connections, cfg);
     expect(await off.overview(ORG)).toEqual({ enabled: false, providers: [], families: [], authorizationOutcomes: {} });
     await expect(off.connect(ORG, 'mercadolivre', 'Loja')).rejects.toMatchObject({ status: 503 });
-    const noCx = new MarketplaceService(client, { enabled: false, request: cx } as never, cfg, ccfg);
+    const noCx = new MarketplaceService(client, { enabled: false, request: cx } as never, cfg);
     expect((await noCx.overview(ORG)).enabled).toBe(false);
     expect(mk).not.toHaveBeenCalled();
     expect(cx).not.toHaveBeenCalled();
@@ -160,15 +159,13 @@ describe('MarketplaceService', () => {
     expect((await service().overview(ORG)).providers[0]).toMatchObject({ ready: true, canUseOwnApp: false });
   });
 
-  it('conectar com o app da plataforma: cria a conta já concedida ao marketplace e registra a returnUrl antes', async () => {
+  it('conectar com o app da plataforma: cria a conta sem dizer quem a usa (vale a concessão padrão do connections) e registra a returnUrl antes', async () => {
     serve({ apps: [app('p1', 'mercadolivre', 'platform')] });
     expect(await service().connect(ORG, 'mercadolivre', 'Loja')).toEqual({ accountId: ACC, authorizeUrl: 'https://mp/auth' });
     expect(cx).toHaveBeenCalledWith(ORG, 'POST', '/v1/accounts', {
       connector: 'mercadolivre',
       appId: 'p1',
       label: 'Loja',
-      consumer: 'marketplace-connections',
-      purposes: ['commerce.read', 'commerce.publish'],
       returnUrl: cfg.returnUrl,
     });
     expect(sent().indexOf('PUT /v1/settings')).toBeLessThan(sent().indexOf('POST /v1/accounts'));
