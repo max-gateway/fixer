@@ -3,7 +3,7 @@ import { ConnectionsClient, MarketplaceClient, toHttpException } from './marketp
 import { MarketplaceConfig, type MarketplaceSettings } from './marketplace.config.js';
 
 /** Direito do plano (control plane) que libera um marketplace; o serviço `marketplace` confere o mesmo direito e fecha por padrão. */
-export const providerFeature = (slug: string): string => `marketplace.provider.${slug}`;
+export const providerFeature = (slug: string): string => `connections.connector.${slug}`;
 
 /** O estado da conta em palavras, como o SERVIÇO o diz (o mesmo texto em todos os produtos). */
 export interface AccountStatus {
