@@ -31,6 +31,8 @@ Fora do alcance da oficina (decisão comercial no control plane): o direito `mar
 ## Configuração (apps/api/.env.example)
 `MARKETPLACE_URL`, `MARKETPLACE_TOKEN_URL`, `MARKETPLACE_CLIENT_SECRET` e `MARKETPLACE_RETURN_URL` ligam a integração (sem elas a tela diz "não disponível"). A lista de marketplaces, o endereço de retorno do OAuth, o passo a passo de criação do app, o estado de cada conta e o texto da volta do OAuth vêm do serviço (`GET /v1/providers` e `GET /v1/accounts`): o Fixer não guarda nada por marketplace, então um marketplace novo no serviço aparece aqui sem deploy do Fixer.
 
+A partir da F3 do `connections` (docs/specs/connections.md na plataforma), contas, apps OAuth e o retorno do OAuth são do serviço `connections` (`CONNECTIONS_URL`, `CONNECTIONS_CLIENT_SECRET`, client `fixer-connections`); o `marketplace` guarda só o canal oficina → conta, a lista de marketplaces e a publicação. A integração só liga com os dois serviços configurados. A conta nasce concedida a quem o operador marcou para o tipo do conector (concessão padrão do `connections`, D56: o Fixer não envia `consumer` nem `purposes`); revogar é no `connections`, e o canal é revogado pelo `marketplace` ao receber `account.revoked`.
+
 ## Operação (uma vez por ambiente)
 - Segredo do client `fixer-marketplace` no ambiente da API do Fixer (`KC_SECRET_FIXER_MARKETPLACE` do Keycloak da plataforma).
 - Direito do provider e `byo_app` concedidos às assinaturas do Fixer (`grant-marketplace.sh`).
