@@ -265,7 +265,7 @@ describe('MarketplaceController', () => {
 
   it('conectar: o marketplace vem da rota (validado), a organização do Principal; o direito do plano é conferido POR marketplace', async () => {
     await controller.connect('shopee', { label: '  Loja  ' }, req);
-    expect(limits.assertFeature).toHaveBeenCalledWith('marketplace.provider.shopee');
+    expect(limits.assertFeature).toHaveBeenCalledWith('connections.connector.shopee');
     expect(service.connect).toHaveBeenCalledWith(ORG, 'shopee', 'Loja', undefined);
     await controller.connect('mercadolivre', { label: 'Loja', clientId: '1', clientSecret: 's' }, req);
     expect(service.connect).toHaveBeenLastCalledWith(ORG, 'mercadolivre', 'Loja', { clientId: '1', clientSecret: 's' });

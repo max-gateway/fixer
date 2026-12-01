@@ -30,7 +30,7 @@ const Connect = z
 
 /**
  * Contas de marketplace da oficina (Configurações → Marketplaces), para qualquer marketplace que o serviço da plataforma opere. A organização vem do
- * Principal, nunca do corpo. O direito do plano (`marketplace.provider.<marketplace>`) é conferido por marketplace; o serviço confere o mesmo.
+ * Principal, nunca do corpo. O direito do plano (`connections.connector.<marketplace>`, do `connections`) é conferido por marketplace; o serviço confere o mesmo.
  */
 @Controller('marketplace')
 export class MarketplaceController {
