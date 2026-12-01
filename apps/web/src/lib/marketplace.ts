@@ -30,6 +30,10 @@ export type CredentialsGuide = {
 export type MarketplaceProvider = {
   slug: string;
   name: string;
+  /** O tipo do conector (`commerce`…): a lista é agrupada por ele. */
+  family: string;
+  /** `data:` URI do ícone, ou `null` (a tela usa o da família). */
+  icon: string | null;
   /** A oficina tem o direito a este marketplace. */
   entitled: boolean;
   /** Dá para autorizar uma conta agora (app compartilhado da plataforma ou app já cadastrado pela oficina). */
@@ -46,7 +50,21 @@ export type MarketplaceProvider = {
 /** Texto de cada resultado da volta do OAuth (`?status=&reason=`). Só o código viaja na URL; a mensagem vem daqui. */
 export type AuthorizationOutcomes = Record<string, { kind: 'ok' | 'error'; message: string }>;
 
-export type MarketplaceOverview = { enabled: boolean; providers: MarketplaceProvider[]; authorizationOutcomes: AuthorizationOutcomes };
+/** Um tipo de conector, com nome e ordem do serviço. */
+export type ConnectorFamily = { key: string; label: string; description: string; order: number };
+
+export type MarketplaceOverview = { enabled: boolean; providers: MarketplaceProvider[]; families: ConnectorFamily[]; authorizationOutcomes: AuthorizationOutcomes };
+
+/** A lista por tipo, na ordem do serviço; um tipo que o serviço não nomeia (versão nova) entra no fim, com a própria chave como nome. */
+export function groupByFamily(providers: MarketplaceProvider[], families: ConnectorFamily[]): { family: ConnectorFamily; providers: MarketplaceProvider[] }[] {
+  const known = new Map(families.map((f) => [f.key, f]));
+  const groups = new Map<string, MarketplaceProvider[]>();
+  for (const p of providers) groups.set(p.family, [...(groups.get(p.family) ?? []), p]);
+  const order = (key: string) => known.get(key)?.order ?? Number.MAX_SAFE_INTEGER;
+  return [...groups.entries()]
+    .sort(([a], [b]) => order(a) - order(b) || a.localeCompare(b))
+    .map(([key, list]) => ({ family: known.get(key) ?? { key, label: key, description: '', order: order(key) }, providers: list.sort((a, b) => a.name.localeCompare(b.name)) }));
+}
 
 export type AuthorizationStarted = { accountId: string; authorizeUrl: string };
 

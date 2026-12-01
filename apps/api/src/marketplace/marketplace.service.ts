@@ -51,6 +51,10 @@ export type AuthorizationOutcomes = Record<string, { kind: 'ok' | 'error'; messa
 export interface MarketplaceProvider {
   slug: string;
   name: string;
+  /** O tipo do conector (`commerce`…), como o `connections` o diz: a tela agrupa a lista por ele. */
+  family: string;
+  /** Ícone do conector (`data:` URI de SVG), ou `null` para a tela usar o da família. */
+  icon: string | null;
   /** A oficina tem o direito a este marketplace. */
   entitled: boolean;
   /** Dá para autorizar uma conta já: há app compartilhado da plataforma ou a oficina já cadastrou o dela. */
@@ -65,10 +69,20 @@ export interface MarketplaceProvider {
   accounts: MarketplaceAccount[];
 }
 
+/** Um tipo de conector, com nome e ordem de exibição definidos pelo `connections` (iguais em todos os produtos). */
+export interface ConnectorFamily {
+  key: string;
+  label: string;
+  description: string;
+  order: number;
+}
+
 export interface MarketplaceOverview {
   /** Falso quando o Fixer não está configurado para falar com o serviço. */
   enabled: boolean;
   providers: MarketplaceProvider[];
+  /** Os tipos que aparecem em `providers`, na ordem de exibição. */
+  families: ConnectorFamily[];
   authorizationOutcomes: AuthorizationOutcomes;
 }
 
@@ -82,6 +96,8 @@ interface RawProvider {
 }
 interface RawConnector {
   slug: string;
+  family: string;
+  presentation?: { icon?: string | null };
   entitled: boolean;
   /** Só no método com app OAuth: o endereço de retorno que a oficina cadastra no app dela no marketplace. */
   redirectUri?: string;
@@ -145,25 +161,24 @@ export class MarketplaceService {
   }
 
   async overview(orgId: string): Promise<MarketplaceOverview> {
-    if (!this.enabled) return { enabled: false, providers: [], authorizationOutcomes: {} };
+    if (!this.enabled) return { enabled: false, providers: [], families: [], authorizationOutcomes: {} };
     return this.call(async () => {
       const [providers, connectors, apps, accounts, channels] = await Promise.all([
         this.client.request<{ items: RawProvider[] }>(orgId, 'GET', '/v1/providers'),
-        this.connections.request<{ items: RawConnector[]; canBringApp: boolean; authorizationOutcomes: AuthorizationOutcomes }>(orgId, 'GET', '/v1/connectors'),
+        this.connections.request<{ items: RawConnector[]; families: ConnectorFamily[]; canBringApp: boolean; authorizationOutcomes: AuthorizationOutcomes }>(orgId, 'GET', '/v1/connectors'),
         this.connections.request<{ items: RawApp[] }>(orgId, 'GET', '/v1/apps'),
         this.connections.request<{ items: RawAccount[] }>(orgId, 'GET', '/v1/accounts'),
         this.client.request<{ items: RawChannel[] }>(orgId, 'GET', '/v1/channels'),
       ]);
       const liveChannel = (accountId: string) => channels.items.find((c) => c.accountId === accountId && c.state !== 'revoked');
-      return {
-        enabled: true,
-        authorizationOutcomes: connectors.authorizationOutcomes ?? {},
-        providers: providers.items.map((p) => {
+      const view = providers.items.map((p) => {
           const connector = connectors.items.find((c) => c.slug === p.slug);
           const usable = Boolean(connector?.entitled) && apps.items.some((a) => a.connector === p.slug && a.status === 'active');
           return {
             slug: p.slug,
             name: p.name,
+            family: connector?.family ?? 'commerce',
+            icon: connector?.presentation?.icon ?? null,
             entitled: p.entitled,
             ready: p.entitled && usable,
             canUseOwnApp: p.entitled && Boolean(connector?.entitled) && connectors.canBringApp === true,
@@ -178,7 +193,13 @@ export class MarketplaceService {
                 return { id: a.id, label: a.label, state: a.state, displayName: a.displayName, status: statusOf(a, channel), connection: channel ? { id: channel.id, state: channel.state } : null };
               }),
           };
-        }),
+      });
+      const present = new Set(view.map((p) => p.family));
+      return {
+        enabled: true,
+        authorizationOutcomes: connectors.authorizationOutcomes ?? {},
+        families: (connectors.families ?? []).filter((f) => present.has(f.key)).sort((a, b) => a.order - b.order),
+        providers: view,
       };
     });
   }

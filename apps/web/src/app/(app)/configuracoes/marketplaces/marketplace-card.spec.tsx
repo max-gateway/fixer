@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { groupByFamily } from '@/lib/marketplace';
 import type { AuthorizationOutcomes, CredentialsGuide, MarketplaceAccount, MarketplaceOverview, MarketplaceProvider } from '@/lib/marketplace';
 
 const api = vi.hoisted(() => ({ getJson: vi.fn(), postJson: vi.fn(), deleteJson: vi.fn() }));
@@ -33,6 +34,8 @@ const OUTCOMES: AuthorizationOutcomes = {
 const provider = (over: Partial<MarketplaceProvider> = {}): MarketplaceProvider => ({
   slug: 'mercadolivre',
   name: 'Mercado Livre',
+  family: 'commerce',
+  icon: null,
   entitled: true,
   ready: true,
   canUseOwnApp: true,
@@ -51,7 +54,17 @@ const account = (over: Partial<MarketplaceAccount> = {}): MarketplaceAccount => 
   connection: { id: 'c1', state: 'active' },
   ...over,
 });
-const overview = (...providers: MarketplaceProvider[]): MarketplaceOverview => ({ enabled: true, providers: providers.length ? providers : [provider()], authorizationOutcomes: OUTCOMES });
+const overview = (...providers: MarketplaceProvider[]): MarketplaceOverview => ({ enabled: true, providers: providers.length ? providers : [provider()], families: [{ key: 'commerce', label: 'Marketplaces', description: 'Venda.', order: 1 }, { key: 'fiscal', label: 'Fiscal', description: 'Notas.', order: 2 }], authorizationOutcomes: OUTCOMES });
+
+describe('agrupamento por tipo e ícone', () => {
+  it('agrupa por tipo na ordem do serviço, com o nome do tipo; ícone do conector quando há, senão o da família', () => {
+    const groups = groupByFamily(
+      [provider({ slug: 'b', name: 'B', family: 'fiscal' }), provider({ slug: 'a', name: 'A', family: 'commerce', icon: 'data:image/svg+xml;base64,AA' }), provider({ slug: 'c', name: 'C', family: 'novo' })],
+      [{ key: 'commerce', label: 'Marketplaces', description: '', order: 1 }, { key: 'fiscal', label: 'Fiscal', description: '', order: 2 }],
+    );
+    expect(groups.map((g) => [g.family.label, g.providers.map((p) => p.slug)])).toEqual([['Marketplaces', ['a']], ['Fiscal', ['b']], ['novo', ['c']]]);
+  });
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -70,7 +83,7 @@ function setup() {
 
 describe('MarketplaceCard', () => {
   it('ambiente sem a integração: avisa e não oferece conectar', async () => {
-    api.getJson.mockResolvedValue({ enabled: false, providers: [], authorizationOutcomes: {} });
+    api.getJson.mockResolvedValue({ enabled: false, providers: [], families: [], authorizationOutcomes: {} });
     setup();
     expect(await screen.findByText(/ainda não está disponível/i)).toBeTruthy();
     expect(screen.queryByRole('button', { name: /conectar/i })).toBeNull();

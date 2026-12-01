@@ -6,7 +6,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { deleteJson, getJson, postJson } from '@/lib/client-api';
-import { type AuthorizationStarted, connectUrl, MARKETPLACE_URL, type MarketplaceAccount, type MarketplaceOverview, type MarketplaceProvider, providerMode, returnOutcome } from '@/lib/marketplace';
+import { type AuthorizationStarted, connectUrl, groupByFamily, MARKETPLACE_URL, type MarketplaceAccount, type MarketplaceOverview, type MarketplaceProvider, providerMode, returnOutcome } from '@/lib/marketplace';
 import { cn } from '@/lib/utils';
 import { ConnectDialog, type ConnectInput } from './connect-dialog';
 
@@ -96,7 +96,15 @@ export function MarketplaceCard() {
       {data?.enabled && data.providers.length === 0 && <p className="rounded-lg bg-muted/50 p-4 text-sm text-muted-foreground">Nenhum marketplace está disponível para a sua oficina.</p>}
 
       {data?.enabled &&
-        data.providers.map((p) => (
+        groupByFamily(data.providers, data.families).map(({ family, providers }) => (
+          <div key={family.key} role="group" aria-labelledby={`family-${family.key}`} className="space-y-3">
+            <div>
+              <h2 id={`family-${family.key}`} className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+                {family.label}
+              </h2>
+              {family.description && <p className="text-sm text-muted-foreground">{family.description}</p>}
+            </div>
+            {providers.map((p) => (
           <ProviderSection
             key={p.slug}
             provider={p}
@@ -119,6 +127,8 @@ export function MarketplaceCard() {
               setConnecting(p.slug);
             }}
           />
+            ))}
+          </div>
         ))}
 
       {data?.enabled &&
@@ -165,13 +175,13 @@ function ProviderSection({
   return (
     <section aria-labelledby={titleId} className="space-y-4 rounded-2xl border bg-card p-5 shadow-xs">
       <div className="flex items-start gap-3">
-        <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-lg bg-brand/10 text-brand">
-          <Store className="size-5" />
+        <span aria-hidden className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-lg bg-brand/10 text-brand">
+          {p.icon ? <img src={p.icon} alt="" className="size-9 object-cover" /> : <Store className="size-5" />}
         </span>
         <div className="min-w-0">
-          <h2 id={titleId} className="text-base font-semibold">
+          <h3 id={titleId} className="text-base font-semibold">
             {p.name}
-          </h2>
+          </h3>
           <p className="text-sm text-muted-foreground">
             Conecte a conta de vendedor da oficina. A autorização acontece no site do {p.name}; o Fixer nunca vê a sua senha e guarda o acesso cifrado na plataforma.
           </p>

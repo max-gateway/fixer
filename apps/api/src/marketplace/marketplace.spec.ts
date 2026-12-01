@@ -84,7 +84,7 @@ describe('MarketplaceService', () => {
   const SHOPEE = { slug: 'shopee', name: 'Shopee' };
   const guide = { portalName: 'o portal', createStep: 'Crie.', idLabel: 'ID', idHint: 'a', secretLabel: 'Segredo', secretHint: 'b', permissions: 'c' };
   const provider = (p: { slug: string; name: string }, entitled = true) => ({ ...p, entitled, capabilities: ['auth', 'listings'], credentials: guide, options: [] });
-  const connector = (slug: string, entitled = true) => ({ slug, entitled, redirectUri: `https://cx.test/v1/oauth/${slug}/callback` });
+  const connector = (slug: string, entitled = true) => ({ slug, family: 'commerce', presentation: { icon: `data:image/svg+xml;base64,${slug}` }, entitled, redirectUri: `https://cx.test/v1/oauth/${slug}/callback` });
   const status = { label: 'Autorizada', tone: 'ok' as const };
   const app = (id: string, conn: string, source: 'organization' | 'platform', st = 'active', version = 1) => ({ id, connector: conn, status: st, source, version });
   const acc = (id: string, conn: string, state = 'active', health = 'ok', version = 2) => ({ id, connector: conn, label: 'Loja', state, health, displayName: 'MAX', status, token: 'segredo', version });
@@ -97,7 +97,7 @@ describe('MarketplaceService', () => {
       return {};
     });
     cx.mockImplementation(async (_o: string, method: string, path: string) => {
-      if (method === 'GET' && path === '/v1/connectors') return { items: map.connectors ?? [], canBringApp: map.canBringApp ?? true, authorizationOutcomes: { active: { kind: 'ok', message: 'Conta autorizada.' } } };
+      if (method === 'GET' && path === '/v1/connectors') return { items: map.connectors ?? [], families: [{ key: 'commerce', label: 'Marketplaces', description: 'Venda.', order: 1 }, { key: 'fiscal', label: 'Fiscal', description: 'Notas.', order: 6 }], canBringApp: map.canBringApp ?? true, authorizationOutcomes: { active: { kind: 'ok', message: 'Conta autorizada.' } } };
       if (method === 'GET' && path === '/v1/apps') return { items: map.apps ?? [] };
       if (method === 'GET' && path === '/v1/accounts') return { items: map.accounts ?? [] };
       if (method === 'GET' && path.startsWith('/v1/accounts/')) return (map.accounts ?? []).find((a) => (a as { id: string }).id === path.split('/')[3]) ?? acc(ACC, 'shopee');
@@ -110,7 +110,7 @@ describe('MarketplaceService', () => {
 
   it('desligado: a visão diz "desligado", nada é chamado e as ações recusam com 503', async () => {
     const off = new MarketplaceService({ enabled: false, request: mk } as never, connections, cfg, ccfg);
-    expect(await off.overview(ORG)).toEqual({ enabled: false, providers: [], authorizationOutcomes: {} });
+    expect(await off.overview(ORG)).toEqual({ enabled: false, providers: [], families: [], authorizationOutcomes: {} });
     await expect(off.connect(ORG, 'mercadolivre', 'Loja')).rejects.toMatchObject({ status: 503 });
     const noCx = new MarketplaceService(client, { enabled: false, request: cx } as never, cfg, ccfg);
     expect((await noCx.overview(ORG)).enabled).toBe(false);
@@ -135,6 +135,9 @@ describe('MarketplaceService', () => {
     expect(view.providers[0]!.accounts).toEqual([{ id: ACC, label: 'Loja', state: 'active', displayName: 'MAX', status: { label: 'Conectada', tone: 'ok' }, connection: { id: 'c1', state: 'active' } }]);
     expect(view.providers[0]).toMatchObject({ credentials: guide, capabilities: ['auth', 'listings'], options: [] });
     expect(view.authorizationOutcomes.active!.message).toBe('Conta autorizada.');
+    // o tipo e o ícone vêm do connections; só os tipos que aparecem na lista são devolvidos, na ordem do serviço
+    expect(view.providers.map((p) => [p.family, p.icon])).toEqual([['commerce', 'data:image/svg+xml;base64,mercadolivre'], ['commerce', 'data:image/svg+xml;base64,shopee']]);
+    expect(view.families.map((f) => f.key)).toEqual(['commerce']);
     expect(view.providers[1]!.accounts.map((a) => [a.state, a.status])).toEqual([['reauth_required', status]]);
     expect(JSON.stringify(view)).not.toContain('segredo');
   });
