@@ -3,7 +3,7 @@
 Configurações → Marketplaces conecta a conta de vendedor do Mercado Livre da oficina. O Fixer é só cliente: contas, OAuth, cofre e conexões vivem no serviço `marketplace` (repositório platform-marketplace, `docs/specs/marketplace-connections.md`).
 
 ## Como fala com o serviço
-- `apps/api/src/marketplace`: único ponto de saída. Autentica como o client `fixer-marketplace` (client credentials, token em cache) e escolhe a organização por `X-Org-Id`; a concessão dessa organização vem do control plane (projeção do serviço), que fecha por padrão.
+- `apps/api/src/marketplace`: único ponto de saída. Usa o pacote compartilhado `@max-gateway/marketplace-accounts` (regra de apps, conta, retorno do OAuth e canal é do pacote, igual para todos os produtos); o Fixer só liga os dois clients (`fixer-connections`, `fixer-marketplace`) e traduz erro em resposta. Autentica como o client `fixer-marketplace` (client credentials, token em cache) e escolhe a organização por `X-Org-Id`; a concessão dessa organização vem do control plane (projeção do serviço), que fecha por padrão.
 - **Qualquer marketplace**: a lista vem de `GET /v1/providers` do serviço (com o direito da oficina e como ligar cada um); o Fixer não tem lista própria. Acrescentar um provider no serviço o faz aparecer na tela. Só o texto de ajuda para criar o app é por marketplace (`GUIDES` em `apps/web/src/lib/marketplace.ts`), com texto genérico para os que não têm.
 - A API do Fixer nunca recebe nem devolve token ou segredo: só estado da conta, perfil e conexão.
 - O Fixer não tem lojas: a conexão usa o id da organização como `storeId`.
@@ -37,3 +37,5 @@ A partir da F3 do `connections` (docs/specs/connections.md na plataforma), conta
 - Segredo do client `fixer-marketplace` no ambiente da API do Fixer (`KC_SECRET_FIXER_MARKETPLACE` do Keycloak da plataforma).
 - Direito do provider e `byo_app` concedidos às assinaturas do Fixer (`grant-marketplace.sh`).
 - O Fixer depende de `GET /v1/providers` e do campo `source` de `GET /v1/apps`: o serviço precisa estar na versão com o app compartilhado (migração 020) **antes** de o Fixer novo subir.
+
+**Migração para o pacote (D60, 02/12/2026):** `marketplace.client.ts` (cliente HTTP próprio, duplicado do Rocket) saiu; `marketplace.service.ts` virou uma casca fina sobre `MarketplaceAccounts`. Rotas, permissões, variáveis de ambiente e o formato da resposta não mudaram (a visão ganhou campos: `apps`, `version`, `externalSellerId`, `options`). Reversão: voltar ao commit anterior (nenhuma mudança de dados ou ambiente).
