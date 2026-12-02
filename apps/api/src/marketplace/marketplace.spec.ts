@@ -1,255 +1,96 @@
 import { HttpException } from '@nestjs/common';
+import { ServiceError } from '@max-gateway/marketplace-accounts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PERMISSIONS } from '../auth/permissions.catalog.js';
 import { REQUIRED_PERMISSION } from '../auth/permissions.js';
-import { ConnectionsClient, MarketplaceClient, MarketplaceRequestError } from './marketplace.client.js';
-import type { ConnectionsSettings, MarketplaceSettings } from './marketplace.config.js';
+import { ConnectionsConfig, MarketplaceConfig } from './marketplace.config.js';
 import { MarketplaceController } from './marketplace.controller.js';
-import { MarketplaceService, statusOf } from './marketplace.service.js';
+import { serviceToken, toHttpException } from './marketplace.http.js';
+import { buildMarketplaceAccounts, MarketplaceService } from './marketplace.service.js';
 
 const ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const ACC = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-const cfg: MarketplaceSettings = { enabled: true, baseUrl: 'https://mk.test', tokenUrl: 'https://kc.test/token', clientId: 'fixer-marketplace', clientSecret: 's3', returnUrl: 'https://app.test/configuracoes/marketplaces', timeoutMs: 1000 };
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
-describe('MarketplaceClient', () => {
+// As regras de contas, apps, retorno do OAuth e canal são do pacote `@max-gateway/marketplace-accounts` (testadas lá). Aqui: o que é do Fixer.
+describe('token de serviço', () => {
   const http = vi.fn();
   beforeEach(() => http.mockReset());
-  const token = () => json(200, { access_token: 'tk', expires_in: 300 });
+  const cfg = { tokenUrl: 'https://kc.test/token', clientId: 'fixer-connections', clientSecret: 's', timeoutMs: 1000 };
 
-  it('pede o token por client credentials, guarda em cache e manda a organização em X-Org-Id', async () => {
-    http.mockResolvedValueOnce(token()).mockResolvedValue(json(200, { items: [] }));
-    const client = new MarketplaceClient(cfg, http as never);
-    await client.request(ORG, 'GET', '/v1/accounts');
-    await client.request(ORG, 'GET', '/v1/apps');
-    const tokenCalls = http.mock.calls.filter(([url]) => url === cfg.tokenUrl);
-    expect(tokenCalls).toHaveLength(1);
-    expect((tokenCalls[0]![1].body as URLSearchParams).get('grant_type')).toBe('client_credentials');
-    const [url, init] = http.mock.calls[1]!;
-    expect(url).toBe('https://mk.test/v1/accounts');
-    expect(init.headers).toMatchObject({ authorization: 'Bearer tk', 'x-org-id': ORG });
+  it('pede por client credentials, guarda em cache, busca uma vez só em chamadas simultâneas e refaz depois de invalidar', async () => {
+    http.mockImplementation(async () => json(200, { access_token: 'tk', expires_in: 300 }));
+    const t = serviceToken(cfg, http as never);
+    expect(await Promise.all([t.get(), t.get()])).toEqual(['tk', 'tk']);
+    await t.get();
+    expect(http).toHaveBeenCalledTimes(1);
+    expect((http.mock.calls[0]![1].body as URLSearchParams).get('grant_type')).toBe('client_credentials');
+    t.invalidate();
+    await t.get();
+    expect(http).toHaveBeenCalledTimes(2);
   });
 
-  it('um 401 descarta o token e repete UMA vez com outro', async () => {
-    http.mockResolvedValueOnce(token()).mockResolvedValueOnce(json(401, {})).mockResolvedValueOnce(token()).mockResolvedValueOnce(json(200, { ok: 1 }));
-    expect(await new MarketplaceClient(cfg, http as never).request(ORG, 'GET', '/v1/accounts')).toEqual({ ok: 1 });
-  });
-
-  it('erro do serviço vira MarketplaceRequestError com a mensagem do padrão da plataforma', async () => {
-    http.mockResolvedValueOnce(token()).mockResolvedValueOnce(json(403, { error: { code: 'forbidden', message: 'organização suspensa' } }));
-    await expect(new MarketplaceClient(cfg, http as never).request(ORG, 'POST', '/v1/accounts', {})).rejects.toMatchObject({ status: 403, message: 'organização suspensa' });
-  });
-
-  it('cabeçalhos extras (If-Match) seguem na chamada', async () => {
-    http.mockResolvedValueOnce(token()).mockResolvedValueOnce(json(200, {}));
-    await new MarketplaceClient(cfg, http as never).request(ORG, 'PUT', '/v1/settings', {}, { 'if-match': '"3"' });
-    expect(http.mock.calls[1]![1].headers).toMatchObject({ 'if-match': '"3"' });
+  it('recusa do Keycloak vira erro do serviço (sem vazar detalhe) e não deixa token ruim em cache', async () => {
+    http.mockResolvedValueOnce(json(401, {})).mockResolvedValueOnce(json(200, { access_token: 'tk', expires_in: 300 }));
+    const t = serviceToken(cfg, http as never);
+    await expect(t.get()).rejects.toMatchObject({ status: 502 });
+    expect(await t.get()).toBe('tk');
   });
 });
 
-describe('ConnectionsClient', () => {
-  const http = vi.fn();
-  beforeEach(() => http.mockReset());
-  const token = () => json(200, { access_token: 'tk', expires_in: 300 });
-  const ccfg: ConnectionsSettings = { enabled: true, baseUrl: 'https://cx.test', tokenUrl: 'https://kc.test/token', clientId: 'fixer-connections', clientSecret: 's4', timeoutMs: 1000 };
+describe('ligação ao pacote', () => {
+  const on = { enabled: true, baseUrl: 'https://x.test', tokenUrl: 'https://kc.test/token', clientId: 'c', clientSecret: 's', timeoutMs: 1000, returnUrl: 'https://app.test/r' } as never;
+  const off = { enabled: false } as never;
 
-  it('escrita leva Idempotency-Key e a mesma chave se repete no retry do 401; leitura não leva', async () => {
-    http.mockResolvedValueOnce(token()).mockResolvedValueOnce(json(401, {})).mockResolvedValueOnce(token()).mockResolvedValueOnce(json(200, {}));
-    await new ConnectionsClient(ccfg, http as never).request(ORG, 'POST', '/v1/apps', {});
-    const writes = http.mock.calls.filter(([url]) => url === 'https://cx.test/v1/apps');
-    expect(writes).toHaveLength(2);
-    const key = writes[0]![1].headers['idempotency-key'];
-    expect(key).toMatch(/^[0-9a-f-]{36}$/);
-    expect(writes[1]![1].headers['idempotency-key']).toBe(key);
-    http.mockReset();
-    http.mockResolvedValueOnce(token()).mockResolvedValueOnce(json(200, {}));
-    await new ConnectionsClient(ccfg, http as never).request(ORG, 'GET', '/v1/apps');
-    expect(http.mock.calls[1]![1].headers['idempotency-key']).toBeUndefined();
+  it('sem configuração de um dos dois serviços não há pacote (a tela diz "desligado" e as ações recusam com 503)', async () => {
+    expect(buildMarketplaceAccounts(off, on as unknown as ConnectionsConfig)).toBeNull();
+    expect(buildMarketplaceAccounts(on as unknown as MarketplaceConfig, off)).toBeNull();
+    expect(buildMarketplaceAccounts(on as unknown as MarketplaceConfig, on as unknown as ConnectionsConfig)).not.toBeNull();
+    const service = new MarketplaceService(null);
+    expect(await service.overview(ORG)).toEqual({ enabled: false, providers: [], families: [], authorizationOutcomes: {} });
+    await expect(service.connect(ORG, 'mercadolivre', 'Loja')).rejects.toMatchObject({ status: 503 });
   });
 });
 
 describe('MarketplaceService', () => {
-  const mk = vi.fn();
-  const cx = vi.fn();
-  const client = { enabled: true, request: mk } as unknown as MarketplaceClient;
-  const connections = { enabled: true, request: cx } as unknown as ConnectionsClient;
-  const service = () => new MarketplaceService(client, connections, cfg);
-  beforeEach(() => {
-    mk.mockReset();
-    cx.mockReset();
+  const a = { overview: vi.fn(), connect: vi.fn(), registerApp: vi.fn(), reauthorize: vi.fn(), link: vi.fn(), revoke: vi.fn(), pauseChannel: vi.fn(), resumeChannel: vi.fn() };
+  const service = () => new MarketplaceService(a as never);
+  beforeEach(() => Object.values(a).forEach((f) => f.mockReset().mockResolvedValue({})));
+
+  it('a visão é a do pacote, marcada como ligada; a organização é a da oficina', async () => {
+    a.overview.mockResolvedValue({ providers: [{ slug: 'mercadolivre' }], families: [], authorizationOutcomes: {} });
+    expect(await service().overview(ORG)).toEqual({ enabled: true, providers: [{ slug: 'mercadolivre' }], families: [], authorizationOutcomes: {} });
+    expect(a.overview).toHaveBeenCalledWith(ORG);
   });
 
-  const ML = { slug: 'mercadolivre', name: 'Mercado Livre' };
-  const SHOPEE = { slug: 'shopee', name: 'Shopee' };
-  const guide = { portalName: 'o portal', createStep: 'Crie.', idLabel: 'ID', idHint: 'a', secretLabel: 'Segredo', secretHint: 'b', permissions: 'c' };
-  const provider = (p: { slug: string; name: string }, entitled = true) => ({ ...p, entitled, capabilities: ['auth', 'listings'], credentials: guide, options: [] });
-  const connector = (slug: string, entitled = true) => ({ slug, family: 'commerce', presentation: { icon: `data:image/svg+xml;base64,${slug}` }, entitled, redirectUri: `https://cx.test/v1/oauth/${slug}/callback` });
-  const status = { label: 'Autorizada', tone: 'ok' as const };
-  const app = (id: string, conn: string, source: 'organization' | 'platform', st = 'active', version = 1) => ({ id, connector: conn, status: st, source, version });
-  const acc = (id: string, conn: string, state = 'active', health = 'ok', version = 2) => ({ id, connector: conn, label: 'Loja', state, health, displayName: 'MAX', status, token: 'segredo', version });
-  const chan = (id: string, accountId: string, state = 'active') => ({ id, provider: 'mercadolivre', accountId, state });
-
-  function serve(map: { providers?: unknown[]; connectors?: unknown[]; canBringApp?: boolean; apps?: unknown[]; accounts?: unknown[]; channels?: unknown[]; settings?: unknown }) {
-    mk.mockImplementation(async (_o: string, method: string, path: string) => {
-      if (method === 'GET' && path === '/v1/providers') return { items: map.providers ?? [] };
-      if (method === 'GET' && path === '/v1/channels') return { items: map.channels ?? [] };
-      return {};
-    });
-    cx.mockImplementation(async (_o: string, method: string, path: string) => {
-      if (method === 'GET' && path === '/v1/connectors') return { items: map.connectors ?? [], families: [{ key: 'commerce', label: 'Marketplaces', description: 'Venda.', order: 1 }, { key: 'fiscal', label: 'Fiscal', description: 'Notas.', order: 6 }], canBringApp: map.canBringApp ?? true, authorizationOutcomes: { active: { kind: 'ok', message: 'Conta autorizada.' } } };
-      if (method === 'GET' && path === '/v1/apps') return { items: map.apps ?? [] };
-      if (method === 'GET' && path === '/v1/accounts') return { items: map.accounts ?? [] };
-      if (method === 'GET' && path.startsWith('/v1/accounts/')) return (map.accounts ?? []).find((a) => (a as { id: string }).id === path.split('/')[3]) ?? acc(ACC, 'shopee');
-      if (method === 'GET' && path === '/v1/settings') return map.settings ?? { settings: {}, version: 0 };
-      if (method === 'POST' && path === '/v1/accounts') return { accountId: ACC, authorizeUrl: 'https://mp/auth' };
-      return {};
-    });
-  }
-  const sent = () => cx.mock.calls.map((c) => `${c[1]} ${c[2]}`);
-
-  it('desligado: a visão diz "desligado", nada é chamado e as ações recusam com 503', async () => {
-    const off = new MarketplaceService({ enabled: false, request: mk } as never, connections, cfg);
-    expect(await off.overview(ORG)).toEqual({ enabled: false, providers: [], families: [], authorizationOutcomes: {} });
-    await expect(off.connect(ORG, 'mercadolivre', 'Loja')).rejects.toMatchObject({ status: 503 });
-    const noCx = new MarketplaceService(client, { enabled: false, request: cx } as never, cfg);
-    expect((await noCx.overview(ORG)).enabled).toBe(false);
-    expect(mk).not.toHaveBeenCalled();
-    expect(cx).not.toHaveBeenCalled();
-  });
-
-  it('a visão junta os dois serviços: marketplaces e canais do marketplace; conectores, apps e contas do connections; sem token', async () => {
-    serve({
-      providers: [provider(ML), provider(SHOPEE)],
-      connectors: [connector('mercadolivre'), connector('shopee')],
-      canBringApp: true,
-      apps: [app('p1', 'mercadolivre', 'platform')],
-      accounts: [acc(ACC, 'mercadolivre'), acc('r', 'mercadolivre', 'revoked'), acc('s', 'shopee', 'reauth_required')],
-      channels: [chan('c1', ACC)],
-    });
-    const view = await service().overview(ORG);
-    expect(view.providers.map((p) => [p.slug, p.ready, p.canUseOwnApp, p.redirectUri])).toEqual([
-      ['mercadolivre', true, true, 'https://cx.test/v1/oauth/mercadolivre/callback'],
-      ['shopee', false, true, 'https://cx.test/v1/oauth/shopee/callback'],
-    ]);
-    expect(view.providers[0]!.accounts).toEqual([{ id: ACC, label: 'Loja', state: 'active', displayName: 'MAX', status: { label: 'Conectada', tone: 'ok' }, connection: { id: 'c1', state: 'active' } }]);
-    expect(view.providers[0]).toMatchObject({ credentials: guide, capabilities: ['auth', 'listings'], options: [] });
-    expect(view.authorizationOutcomes.active!.message).toBe('Conta autorizada.');
-    // o tipo e o ícone vêm do connections; só os tipos que aparecem na lista são devolvidos, na ordem do serviço
-    expect(view.providers.map((p) => [p.family, p.icon])).toEqual([['commerce', 'data:image/svg+xml;base64,mercadolivre'], ['commerce', 'data:image/svg+xml;base64,shopee']]);
-    expect(view.families.map((f) => f.key)).toEqual(['commerce']);
-    expect(view.providers[1]!.accounts.map((a) => [a.state, a.status])).toEqual([['reauth_required', status]]);
-    expect(JSON.stringify(view)).not.toContain('segredo');
-  });
-
-  it('o texto do estado: o da conta (do connections) quando ela não está bem; o do uso (canal) quando está', () => {
-    const base = acc(ACC, 'mercadolivre');
-    expect(statusOf(base, undefined)).toMatchObject({ label: 'Autorizada, não vinculada', tone: 'warn' });
-    expect(statusOf(base, chan('c', ACC, 'active'))).toEqual({ label: 'Conectada', tone: 'ok' });
-    expect(statusOf(base, chan('c', ACC, 'paused'))).toEqual({ label: 'Pausada', tone: 'muted' });
-    expect(statusOf(acc(ACC, 'mercadolivre', 'active', 'reauth_required'), chan('c', ACC))).toBe(status);
-    expect(statusOf(acc(ACC, 'mercadolivre', 'pending'), undefined)).toBe(status);
-  });
-
-  it('"pronto" exige o direito e um app ativo; "app próprio" exige o direito e o plano que traz app', async () => {
-    serve({ providers: [provider(ML)], connectors: [connector('mercadolivre')], apps: [] });
-    expect((await service().overview(ORG)).providers[0]!.ready).toBe(false);
-    serve({ providers: [provider(ML, false)], connectors: [connector('mercadolivre', false)], apps: [app('p1', 'mercadolivre', 'platform')] });
-    expect((await service().overview(ORG)).providers[0]).toMatchObject({ ready: false, entitled: false, canUseOwnApp: false });
-    serve({ providers: [provider(ML)], connectors: [connector('mercadolivre')], apps: [app('o1', 'mercadolivre', 'organization')], canBringApp: false });
-    expect((await service().overview(ORG)).providers[0]).toMatchObject({ ready: true, canUseOwnApp: false });
-  });
-
-  it('conectar com o app da plataforma: cria a conta sem dizer quem a usa (vale a concessão padrão do connections) e registra a returnUrl antes', async () => {
-    serve({ apps: [app('p1', 'mercadolivre', 'platform')] });
-    expect(await service().connect(ORG, 'mercadolivre', 'Loja')).toEqual({ accountId: ACC, authorizeUrl: 'https://mp/auth' });
-    expect(cx).toHaveBeenCalledWith(ORG, 'POST', '/v1/accounts', {
-      connector: 'mercadolivre',
-      appId: 'p1',
-      label: 'Loja',
-      returnUrl: cfg.returnUrl,
-    });
-    expect(sent().indexOf('PUT /v1/settings')).toBeLessThan(sent().indexOf('POST /v1/accounts'));
-  });
-
-  it('o app próprio da oficina tem preferência sobre o compartilhado', async () => {
-    serve({ apps: [app('p1', 'mercadolivre', 'platform'), app('o1', 'mercadolivre', 'organization')] });
-    await service().connect(ORG, 'mercadolivre', 'Loja');
-    expect(cx).toHaveBeenCalledWith(ORG, 'POST', '/v1/accounts', expect.objectContaining({ appId: 'o1' }));
-  });
-
-  it('com as credenciais: cadastra o app da oficina, registra a returnUrl e inicia, nesta ordem', async () => {
-    let apps: unknown[] = [];
-    cx.mockImplementation(async (_o: string, method: string, path: string) => {
-      if (method === 'POST' && path === '/v1/apps') {
-        apps = [app('novo', 'shopee', 'organization')];
-        return {};
-      }
-      if (method === 'GET' && path === '/v1/apps') return { items: apps };
-      if (method === 'GET' && path === '/v1/settings') return { settings: {}, version: 0 };
-      if (method === 'POST' && path === '/v1/accounts') return { accountId: ACC, authorizeUrl: 'https://mp/auth' };
-      return {};
-    });
-    await service().connect(ORG, 'shopee', 'Loja', { clientId: 'cid', clientSecret: 'cs' });
-    expect(sent()).toEqual(['GET /v1/apps', 'POST /v1/apps', 'GET /v1/apps', 'GET /v1/settings', 'PUT /v1/settings', 'POST /v1/accounts']);
-    expect(cx).toHaveBeenCalledWith(ORG, 'POST', '/v1/apps', { connector: 'shopee', label: expect.stringMatching(/^shopee-/), fields: { clientId: 'cid', clientSecret: 'cs' } });
-    expect(cx).toHaveBeenLastCalledWith(ORG, 'POST', '/v1/accounts', expect.objectContaining({ connector: 'shopee', appId: 'novo' }));
-  });
-
-  it('com credenciais e app próprio já ativo: troca o segredo dele com a versão lida (If-Match)', async () => {
-    serve({ apps: [app('o1', 'mercadolivre', 'organization', 'active', 7)] });
-    await service().registerApp(ORG, 'mercadolivre', 'cid2', 'cs2');
-    expect(cx).toHaveBeenLastCalledWith(ORG, 'PUT', '/v1/apps/o1/secrets', { fields: { clientId: 'cid2', clientSecret: 'cs2' } }, { 'if-match': '"7"' });
-  });
-
-  it('sem nenhum app utilizável: 409 claro e nenhuma conta criada', async () => {
-    serve({ apps: [] });
-    await expect(service().connect(ORG, 'mercadolivre', 'Loja')).rejects.toMatchObject({ status: 409 });
-    expect(sent()).not.toContain('POST /v1/accounts');
-  });
-
-  it('a returnUrl é cadastrada uma vez, preservando o resto da configuração e usando If-Match; já cadastrada não regrava', async () => {
-    serve({ apps: [app('p1', 'mercadolivre', 'platform')], settings: { settings: { quota: { accountsMax: 2 }, oauth: { allowedReturnUrls: ['https://outra.test/x'] } }, version: 3 } });
-    await service().connect(ORG, 'mercadolivre', 'Loja');
-    expect(cx).toHaveBeenCalledWith(ORG, 'PUT', '/v1/settings', { quota: { accountsMax: 2 }, oauth: { allowedReturnUrls: ['https://outra.test/x', cfg.returnUrl] } }, { 'if-match': '"3"' });
-    cx.mockClear();
-    serve({ apps: [app('p1', 'mercadolivre', 'platform')], settings: { settings: { oauth: { allowedReturnUrls: [cfg.returnUrl] } }, version: 4 } });
-    await service().connect(ORG, 'mercadolivre', 'Loja');
-    expect(sent()).not.toContain('PUT /v1/settings');
-  });
-
-  it('reautorizar lê a versão da conta e a manda em If-Match', async () => {
-    serve({ accounts: [acc(ACC, 'mercadolivre', 'active', 'reauth_required', 9)] });
-    await service().reauthorize(ORG, ACC);
-    expect(cx).toHaveBeenLastCalledWith(ORG, 'POST', `/v1/accounts/${ACC}:reauthorize`, { returnUrl: cfg.returnUrl }, { 'if-match': '"9"' });
-  });
-
-  it('vincular usa o conector que o connections diz ser da conta, a organização como loja, e fala com o marketplace', async () => {
-    serve({ accounts: [acc(ACC, 'shopee')] });
+  it('as ações vão ao pacote com a organização; vincular usa a própria organização como loja (o Fixer não tem lojas)', async () => {
+    await service().connect(ORG, 'shopee', 'Loja', { clientId: '1', clientSecret: 's' });
+    expect(a.connect).toHaveBeenCalledWith(ORG, 'shopee', 'Loja', { clientId: '1', clientSecret: 's' });
     await service().link(ORG, ACC);
-    expect(mk).toHaveBeenLastCalledWith(ORG, 'PUT', `/v1/channels/${ORG}/shopee`, { accountId: ACC });
-  });
-
-  it('revogar é no connections, com a versão lida; o canal é do marketplace, que o revoga pelo aviso', async () => {
-    serve({ accounts: [acc(ACC, 'shopee', 'active', 'ok', 5)] });
+    expect(a.link).toHaveBeenCalledWith(ORG, ACC);
+    await service().reauthorize(ORG, ACC);
     await service().revoke(ORG, ACC);
-    expect(cx).toHaveBeenLastCalledWith(ORG, 'POST', `/v1/accounts/${ACC}:revoke`, {}, { 'if-match': '"5"' });
-    expect(mk).not.toHaveBeenCalled();
+    await service().registerApp(ORG, 'shopee', 'c', 's');
+    expect(a.reauthorize).toHaveBeenCalledWith(ORG, ACC);
+    expect(a.revoke).toHaveBeenCalledWith(ORG, ACC);
+    expect(a.registerApp).toHaveBeenCalledWith(ORG, 'shopee', 'c', 's');
   });
 
-  it('pausar e retomar são do canal, no marketplace', async () => {
-    serve({});
+  it('pausar e retomar são do canal', async () => {
     await service().setConnectionState(ORG, 'c1', 'pause');
-    expect(mk).toHaveBeenLastCalledWith(ORG, 'POST', '/v1/channels/c1/pause', {});
-    expect(cx).not.toHaveBeenCalled();
+    await service().setConnectionState(ORG, 'c1', 'resume');
+    expect(a.pauseChannel).toHaveBeenCalledWith(ORG, 'c1');
+    expect(a.resumeChannel).toHaveBeenCalledWith(ORG, 'c1');
   });
 
-  it('recusa do serviço (403) chega à pessoa; falha de rede vira 503 sem vazar detalhe', async () => {
-    cx.mockRejectedValueOnce(new MarketplaceRequestError(403, 'forbidden', 'o plano não inclui app próprio'));
+  it('recusa do serviço (403) chega à pessoa; falha de rede vira 503 sem vazar detalhe; 404 não diz mais que "não encontrado"', async () => {
+    a.revoke.mockRejectedValueOnce(new ServiceError(403, 'forbidden', 'o plano não inclui app próprio'));
     await expect(service().revoke(ORG, ACC)).rejects.toMatchObject({ status: 403 });
-    cx.mockRejectedValueOnce(new Error('ECONNREFUSED 10.0.0.5:3600'));
+    a.revoke.mockRejectedValueOnce(new Error('ECONNREFUSED 10.0.0.5:3600'));
     const err = (await service().revoke(ORG, ACC).catch((e: unknown) => e)) as HttpException;
     expect(err.getStatus()).toBe(503);
     expect(JSON.stringify(err.getResponse())).not.toContain('10.0.0.5');
+    expect(toHttpException(new ServiceError(404, 'not_found', 'conta x da org y')).getResponse()).toEqual({ message: 'Não encontrado.' });
   });
 });
 

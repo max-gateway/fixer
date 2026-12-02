@@ -1,12 +1,16 @@
 import { Module } from '@nestjs/common';
-import { ConnectionsClient, MarketplaceClient } from './marketplace.client.js';
 import { ConnectionsConfig, MarketplaceConfig } from './marketplace.config.js';
 import { MarketplaceController } from './marketplace.controller.js';
-import { MarketplaceService } from './marketplace.service.js';
+import { buildMarketplaceAccounts, MARKETPLACE_ACCOUNTS, MarketplaceService } from './marketplace.service.js';
 
-/** Contas de marketplace da oficina: o connections (contas e apps) e o marketplace (canais), da plataforma. */
+/** Contas de marketplace da oficina: o pacote compartilhado ligado ao connections (contas e apps) e ao marketplace (canais), da plataforma. */
 @Module({
   controllers: [MarketplaceController],
-  providers: [MarketplaceConfig, ConnectionsConfig, MarketplaceClient, ConnectionsClient, MarketplaceService],
+  providers: [
+    MarketplaceConfig,
+    ConnectionsConfig,
+    { provide: MARKETPLACE_ACCOUNTS, useFactory: (mk: MarketplaceConfig, cx: ConnectionsConfig) => buildMarketplaceAccounts(mk, cx), inject: [MarketplaceConfig, ConnectionsConfig] },
+    MarketplaceService,
+  ],
 })
 export class MarketplaceModule {}
