@@ -153,9 +153,9 @@ describe.skipIf(!URL)('Isolamento por organização (Postgres, RLS)', () => {
   it('singletons fiscais são um por organização', async () => {
     await wipe();
     for (const org of [A, B]) {
-      await inOrg(org, () => db.tenantFiscalSettings.create({ data: { cnpj: org === A ? '11222333000181' : '11444777000161' } }));
+      await inOrg(org, () => db.tenantFiscalSettings.create({ data: { ufCode: org === A ? 35 : 41 } }));
     }
-    expect((await inOrg(A, () => db.tenantFiscalSettings.findUnique({ where: { orgId: A } })))?.cnpj).toBe('11222333000181');
+    expect((await inOrg(A, () => db.tenantFiscalSettings.findUnique({ where: { orgId: A } })))?.ufCode).toBe(35);
     expect(await inOrg(A, () => db.tenantFiscalSettings.findUnique({ where: { orgId: B } }))).toBeNull();
   });
 

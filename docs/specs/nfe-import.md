@@ -52,7 +52,7 @@ Fatos do ambiente que condicionam o desenho:
 | D8 | Nada entra em estoque sem vínculo. Só `autoExport` (opt-in) dispensa a confirmação humana, e só com 100% dos itens resolvidos | Vínculo errado corrompe estoque e custo, e é caro de desfazer |
 | D9 | Ciência da Operação automática é **opt-in** explícito, com aceite registrado (`acknowledgeManifestDuty`); desconhecimento nunca é automático | Manifestação é ato fiscal da empresa, e a Ciência cria o dever de uma manifestação conclusiva em até 180 dias (NT 2020.001, 2.D) |
 | D10 | O vínculo item↔peça (`SupplierItemMap`) é FK direta para `Part` | Tudo no mesmo banco |
-| D11 | **Dono do CNPJ e da UF é `TenantFiscalSettings`** (singleton, já previsto no service-catalog §4.3). `FiscalCredential` guarda só o certificado | Um único lugar para o dado fiscal da empresa; o certificado é validado contra ele |
+| D11 | **Dono do CNPJ e da razão social é o TITULAR da conta no control plane** (revisada na F5.8 da spec `control-plane-contas-e-acesso` da platform); `TenantFiscalSettings` guarda só a escolha (`partyId`) e a UF. `FiscalCredential` guarda só o certificado | Um único lugar para quem a conta representa perante o fisco (o mesmo que cobrança e emissores leem); o certificado é validado contra o titular |
 | D12 | CNPJ e chave de acesso são tratados como **alfanuméricos** desde o início | A NT 2014.002 v1.40 trocou o tipo dos campos `CNPJ` de `N` para `C` (CNPJ alfanumérico, vigente desde 08/07/2026) |
 
 ## 4. Modelo de dados
@@ -446,9 +446,9 @@ A NT trata **múltiplas aplicações consultando o mesmo CNPJ** como a mesma seq
 
 ### 7.1 Upload
 
-`POST /fiscal/credentials` (JSON: `pfxBase64`, `password`, `environment`; o `.pfx` tem poucos KB, então base64 dispensa upload multipart e dependência extra). **Pré-condição:** `TenantFiscalSettings.cnpj` preenchido (D11). A API:
+`POST /fiscal/credentials` (JSON: `pfxBase64`, `password`, `environment`; o `.pfx` tem poucos KB, então base64 dispensa upload multipart e dependência extra). **Pré-condição:** empresa escolhida (D11; desde a F5.8 da spec `control-plane-contas-e-acesso` da platform, a empresa é um titular do control plane: `TenantFiscalSettings.partyId`, com CNPJ e razão social lidos dele). A API:
 1. Abre o PKCS#12 em memória; recusa se corrompido ou com senha errada.
-2. Lê o CNPJ do certificado (e-CNPJ ICP-Brasil, extensão OID 2.16.76.1.3.3) e **exige que o CNPJ-base (8 primeiros caracteres) seja igual ao de `TenantFiscalSettings.cnpj`**. Essa é a regra do WS: a empresa é autenticada pelo CNPJ-base e pode consultar qualquer estabelecimento (14 caracteres) da mesma base (NT §3; rejeição 593). Um certificado da matriz serve para uma filial.
+2. Lê o CNPJ do certificado (e-CNPJ ICP-Brasil, extensão OID 2.16.76.1.3.3) e **exige que o CNPJ-base (8 primeiros caracteres) seja igual ao do titular escolhido**. Essa é a regra do WS: a empresa é autenticada pelo CNPJ-base e pode consultar qualquer estabelecimento (14 caracteres) da mesma base (NT §3; rejeição 593). Um certificado da matriz serve para uma filial.
 3. Exige o certificado de **PJ ICP-Brasil** com a extensão de CNPJ (a SEFAZ rejeita sem ela, 473).
 4. Recusa certificado vencido ou que vence em < 7 dias.
 5. Cifra `.pfx` e senha e grava só o ciphertext. A resposta devolve apenas `subject`, `notAfter`, `certCnpj`. Não existe endpoint de leitura do `.pfx` ou da senha.
@@ -634,7 +634,7 @@ Todos contra um **SEFAZ falso** que reproduz as respostas da NT (`138` com lote,
 
 **Certificado e segredo**
 - `.pfx` com CNPJ-base diferente, vencido, sem extensão de CNPJ ou com senha errada → recusado com erro claro, nada gravado.
-- Upload sem `TenantFiscalSettings.cnpj` → recusado pedindo o cadastro do CNPJ.
+- Upload sem empresa escolhida → recusado pedindo a escolha da empresa (titular da conta).
 - Nenhuma rota retorna `pfx`, senha ou DEK; log e erros serializados não os contêm (teste de varredura).
 - Troca da chave ativa + `fiscal:rewrap` → credencial continua decifrando, `keyId` novo.
 - Sem `FISCAL_ENC_KEYS` → API sobe, sync desligado, UI avisa.

@@ -16,7 +16,7 @@ datasource db {
 }
 
 // ============================================================
-// Users & Roles (identity mirrors Keycloak; Keycloak is source of truth)
+// Pessoas da oficina (registro de domínio: quem abriu a OS etc.). Identidade, participação e acesso são do control plane.
 // ============================================================
 
 model User {
@@ -25,12 +25,10 @@ model User {
   keycloakId String // "sub" claim from the tenant's Keycloak realm
   name       String
   email      String
-  active     Boolean  @default(true)
-  lastSeenAt DateTime? // última requisição autenticada; null = convidado que ainda não entrou
+  lastSeenAt DateTime? // última requisição autenticada; null = ainda não entrou
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
-  roles                     UserRole[]
   createdServiceOrders      ServiceOrder[]          @relation("ServiceOrderCreatedBy")
   assignedServiceOrders     ServiceOrder[]          @relation("ServiceOrderAssignedTo")
   statusChanges             ServiceOrderStatusLog[]
@@ -44,68 +42,6 @@ model User {
   @@unique([orgId, keycloakId])
   @@unique([orgId, email])
   @@index([orgId])
-}
-
-model Role {
-  id          String   @id @default(cuid())
-  orgId       String   @default(dbgenerated("app_org()")) @db.Uuid
-  name        String // e.g. "Admin", "Front desk", "Lead mechanic"
-  description String?
-  isSystem    Boolean  @default(false) // seeded on tenant provisioning, not deletable
-  createdAt   DateTime @default(now())
-
-  permissions RolePermission[]
-  users       UserRole[]
-
-  @@unique([orgId, name])
-  @@index([orgId])
-}
-
-model Permission {
-  id    String @id @default(cuid())
-  key   String @unique // e.g. "service_order.create", "stock.adjust", "finance.view"
-  label String // human-readable label for the role management UI
-
-  roles RolePermission[]
-}
-
-model RolePermission {
-  orgId        String     @default(dbgenerated("app_org()")) @db.Uuid
-  roleId       String
-  permissionId String
-  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
-  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
-
-  @@id([roleId, permissionId])
-  @@index([orgId])
-}
-
-model UserRole {
-  orgId  String @default(dbgenerated("app_org()")) @db.Uuid
-  userId String
-  roleId String
-  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
-  role   Role   @relation(fields: [roleId], references: [id], onDelete: Cascade)
-
-  @@id([userId, roleId])
-  @@index([orgId])
-}
-
-// Trilha de auditoria do controle de acesso (Configurações → Acessos). Imutável: sem FK para User, o registro
-// sobrevive à pessoa e guarda o nome da época.
-model AccessAuditLog {
-  id          String   @id @default(cuid())
-  orgId       String   @default(dbgenerated("app_org()")) @db.Uuid
-  at          DateTime @default(now())
-  actorId     String? // User.id de quem fez (null = sistema)
-  actorName   String?
-  action      String // ex.: "member.invited", "member.roles_changed", "role.updated"
-  targetType  String // "member" | "role"
-  targetId    String
-  targetLabel String?
-  detail      Json?
-
-  @@index([orgId, at])
 }
 
 // ============================================================
@@ -781,8 +717,8 @@ model ServiceSuggestedPart {
 // Singleton por tenant (1 banco = 1 oficina).
 model TenantFiscalSettings {
   orgId                String     @id @default(dbgenerated("app_org()")) @db.Uuid
-  cnpj                 String? // 14 caracteres alfanuméricos [A-Z0-9]{12}[0-9]{2}, sem máscara (nfe-import.md D12)
-  legalName            String?
+  // Titular do control plane escolhido como empresa da oficina (spec control-plane-contas-e-acesso F5.8). CNPJ e razão social são lidos dele, nunca copiados.
+  partyId              String?    @db.Uuid
   ufCode               Int? // cUFAutor (código IBGE da UF)
   municipalityIbge     String?
   taxRegime            TaxRegime?
@@ -1235,44 +1171,44 @@ model OrgCounter {
 }
 
 // ============================================================
-// Provisionamento e licença (alimentados pelos eventos do control plane)
+// Conta, licença e acesso: projeções do control plane (diretório /v2, snapshot assinado e eventos)
 // ============================================================
 
-// Dados da organização enviados pelo control plane ao criá-la. O dono vira Admin no primeiro login.
+// A conta como o diretório /v2 do control plane a descreve.
 model OrgProfile {
-  orgId      String   @id @default(dbgenerated("app_org()")) @db.Uuid
-  slug       String?
-  name       String? // razão social, para o seletor de organização
-  ownerEmail String?
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  orgId          String   @id @default(dbgenerated("app_org()")) @db.Uuid
+  slug           String
+  name           String // nome da conta, para o seletor de organização
+  status         String // active | suspended | closed (informativo: quem decide o acesso é o modo da licença)
+  billingPartyId String   @db.Uuid // titular de cobrança da conta no control plane
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 }
 
-// Último estado de licença conhecido (snapshot assinado do control plane). Sem linha = sem restrição (instalação legada).
-// mode: full | readonly | none (docs/specs/control-plane.md §5).
+// Último snapshot de licença assinado do control plane. Sem linha = sem licença (modo none: ninguém entra).
 model OrgLicense {
-  orgId         String    @id @default(dbgenerated("app_org()")) @db.Uuid
-  status        String
-  mode          String
-  version       Int
-  trialEndsAt   DateTime?
-  readonlyUntil DateTime?
-  entitlements  Json      @default("{}")
-  refreshedAt   DateTime  @default(now())
+  orgId        String   @id @default(dbgenerated("app_org()")) @db.Uuid
+  mode         String // full | readonly | none, calculado pelo control plane
+  version      Int // versão da licença (só cresce)
+  entitlements Json     @default("{}") // capacidades do namespace fixer: flag (boolean) ou cota (número, null = sem limite)
+  refreshedAt  DateTime @default(now())
 }
 
-// Quem participa de qual organização (alimentado pelos eventos de identidade do control plane). Fonte de verdade da
-// participação: o claim "organization" do Keycloak 26.0 é intermitente para quem está em várias organizações.
+// Acesso de cada pessoa à oficina, como o control plane o calcula (diretório /v2 e evento identity.member_access.v1). Projeção local para o login não
+// depender do control plane no ar; o Fixer não decide nem traduz papel. `version` é a do evento: estado de versão menor nunca sobrescreve o atual, e quem
+// saiu só volta com versão MAIOR (reativado no control plane).
 model OrgMembership {
-  orgId      String   @default(dbgenerated("app_org()")) @db.Uuid
-  keycloakId String // sub do token
-  email      String
-  role       String   @default("member")
-  // Quem escreveu o vínculo: control_plane (evento member_ready ou sync do diretório) ou local (convite feito pela tela de acessos do Fixer).
-  // O sync só remove vínculos control_plane: um convidado local nunca é apagado por "o control plane não lista".
-  source     String   @default("local")
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  orgId       String   @default(dbgenerated("app_org()")) @db.Uuid
+  keycloakId  String // sub do token
+  userId      String   @db.Uuid // id da pessoa no control plane
+  email       String
+  accountRole String // owner | admin | member | billing (papel na CONTA)
+  access      Json     @default("[]") // [{ namespace, grants: [{ stores: '*' | [id], permissions }] }]
+  // active | disabled. Quem sai fica como `disabled` (com a versão) em vez de ser apagado: um evento antigo que chegue depois não o traz de volta.
+  status      String   @default("active")
+  version     Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
   @@id([orgId, keycloakId])
   @@index([keycloakId])

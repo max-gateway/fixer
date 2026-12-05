@@ -1,4 +1,5 @@
 import { TEST_ORG } from '../../test/setup.js';
+import { fakeParty } from '../../test/fiscal/fake-party.js';
 import { tenantClient } from '../../test/db.js';
 import { Prisma, PrismaClient } from '@fixer/db';
 import { acquireDbLock } from '../../test/fiscal/db-lock.js';
@@ -43,7 +44,7 @@ describe.skipIf(!URL)('InvoicesService (Postgres, integração)', () => {
     await db.part.deleteMany({ where: { ean: { in: ['7891234567895', '7890000000017'] } } });
     await db.fiscalSyncState.deleteMany();
     await db.fiscalCredential.deleteMany();
-    await db.tenantFiscalSettings.deleteMany({ where: { cnpj: TENANT } });
+    await db.tenantFiscalSettings.deleteMany();
     await db.user.deleteMany({ where: { id: USER } });
   };
 
@@ -66,7 +67,7 @@ describe.skipIf(!URL)('InvoicesService (Postgres, integração)', () => {
     await cleanup();
     keys.clear();
     await db.user.create({ data: { id: USER, keycloakId: USER, name: 'Teste', email: 'itest-invoices@x.test' } });
-    await db.tenantFiscalSettings.upsert({ where: { orgId: TEST_ORG }, create: { orgId: TEST_ORG, cnpj: TENANT, ufCode: 35 }, update: { cnpj: TENANT, ufCode: 35, taxRegime: null } });
+    await db.tenantFiscalSettings.upsert({ where: { orgId: TEST_ORG }, create: { orgId: TEST_ORG, ufCode: 35 }, update: { ufCode: 35, taxRegime: null } });
     await db.fiscalCredential.create({
       data: {
         orgId: TEST_ORG,
@@ -92,6 +93,7 @@ describe.skipIf(!URL)('InvoicesService (Postgres, integração)', () => {
     await db.fiscalSyncState.update({ where: { orgId: TEST_ORG }, data: { lastNsu: 0n } });
     const runner = new SyncRunner(
       db as never,
+      fakeParty(() => TENANT),
       { openMaterial: async () => ({ keyPem: '', certPem: '', chainPem: [], subject: '', certCnpj: '', notBefore: new Date(0), notAfter: new Date(Date.now() + 1e10), environment: 'HOMOLOGATION' as const }) } as never,
       { distribute: async () => parseDistResponse(res), manifest: async () => ({ batchStatus: 128, batchMotivo: '', events: [] }) },
       { runPending: async () => ({ manifested: 0, rejected: 0, ignored: 0, aborted: null }) } as never,
@@ -575,7 +577,7 @@ describe.skipIf(!URL)('InvoicesService (Postgres, integração)', () => {
       expect(await row(a.inv.id)).toMatchObject({ suggested: null, proposed: null, flags: ['NO_RULE'] });
       await cleanup();
       await db.user.create({ data: { id: USER, keycloakId: USER, name: 'Teste', email: 'itest-invoices@x.test' } });
-      await db.tenantFiscalSettings.upsert({ where: { orgId: TEST_ORG }, create: { orgId: TEST_ORG, cnpj: TENANT, ufCode: 35 }, update: {} });
+      await db.tenantFiscalSettings.upsert({ where: { orgId: TEST_ORG }, create: { orgId: TEST_ORG, ufCode: 35 }, update: {} });
       await db.fiscalCredential.create({ data: { orgId: TEST_ORG, enabled: true, pfxCiphertext: Buffer.from('x'), pfxPassCiphertext: Buffer.from('y'), keyId: 'k1', subject: 's', certCnpj: SUPPLIER, notBefore: new Date(0), notAfter: new Date(Date.now() + 365 * 86_400_000), uploadedById: USER } });
       await db.fiscalSyncState.create({ data: { orgId: TEST_ORG, nextPollAt: new Date(0) } });
       const b = await setup({ withProfile: false });

@@ -1,6 +1,6 @@
+import { FiscalPartyService } from '../control-plane/fiscal-party.service.js';
 import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { PRICING_CHANNEL, type PricingCostProfile } from '../pricing/cost-profile.js';
-import { PrismaService } from '../prisma/prisma.service.js';
 import { CostEngineClient } from './cost-engine.client.js';
 
 type Composition = {
@@ -18,16 +18,23 @@ export class CostProfileProvider {
   private readonly logger = new Logger(CostProfileProvider.name);
 
   constructor(
-    private readonly prisma: PrismaService,
+    private readonly party: FiscalPartyService,
     private readonly engine: CostEngineClient,
   ) {}
 
   async forPricing(): Promise<PricingCostProfile> {
     if (!this.engine.enabled) return { status: 'OFF' };
-    const s = await this.prisma.tenantFiscalSettings.findFirst({ select: { cnpj: true } });
-    if (!s?.cnpj) return { status: 'NONE' };
+    let cnpj: string;
     try {
-      const r = await this.engine.request<Composition>('POST', `/v1/companies/${s.cnpj}/compositions`, {
+      const p = await this.party.current();
+      if (!p) return { status: 'NONE' };
+      cnpj = p.cnpj;
+    } catch (err) {
+      this.logger.warn(`Titular da oficina indisponível para o perfil de custos: ${(err as Error).message}`);
+      return { status: 'UNAVAILABLE' };
+    }
+    try {
+      const r = await this.engine.request<Composition>('POST', `/v1/companies/${cnpj}/compositions`, {
         channel: PRICING_CHANNEL,
         items: [{ ref: 'coeficientes', unitCost: 0, tax: { insidePct: 0, outside: [], confidence: 'CONFIRMADO' } }],
       });

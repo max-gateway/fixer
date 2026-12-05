@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
 
 /**
- * Integração com o control plane da Max Gateway. Tudo opcional: sem URL, chave e RabbitMQ a integração fica desligada
- * (instalação legada, um banco por oficina) e a API segue como sempre.
+ * Integração com o control plane da Max Gateway: dono da conta, das pessoas, do acesso e da licença. Sem URL, chave e RabbitMQ a integração fica
+ * desligada e o Fixer FECHA: sem licença conhecida o modo é `none` e ninguém entra (não existe mais instalação sem control plane).
  */
 @Injectable()
 export class ControlPlaneConfig {
@@ -16,8 +16,6 @@ export class ControlPlaneConfig {
   readonly product: string;
   /** `iss` esperado nos snapshots de licença. */
   readonly issuer: string;
-  /** Com `true`, organização sem licença conhecida é tratada como sem acesso (modo compartilhado em produção). */
-  readonly licenseRequired: boolean;
 
   constructor() {
     const e = process.env;
@@ -28,7 +26,6 @@ export class ControlPlaneConfig {
     this.queue = e.CONTROL_PLANE_QUEUE || 'fixer.control-plane';
     this.product = e.CONTROL_PLANE_PRODUCT || 'fixer';
     this.issuer = e.CONTROL_PLANE_ISSUER || 'max-gateway-control-plane';
-    this.licenseRequired = e.LICENSE_REQUIRED === 'true';
   }
 
   get enabled(): boolean {

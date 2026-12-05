@@ -16,17 +16,23 @@ describe('ControlPlaneClient (snapshot assinado)', () => {
   let calls: { path: string; apiKey: string | undefined }[] = [];
 
   const sign = (over: Record<string, unknown> = {}, signKey: CryptoKey = key, iss = ISS) =>
-    new SignJWT({ product: 'fixer', status: 'active', mode: 'full', ver: 3, trialEndsAt: null, readonlyUntil: null, ent: { users: { kind: 'limit', value: 5 } }, ...over })
-      .setProtectedHeader({ alg: 'EdDSA', kid })
+    new SignJWT({
+      product: 'fixer',
+      mode: 'full',
+      ver: 3,
+      ent: { 'fixer.users': { kind: 'limit', value: 5 }, 'fixer.service_orders_per_month': { kind: 'limit', value: null }, 'fixer.fiscal': { kind: 'flag', value: true }, 'rocket.x': { kind: 'flag', value: true } },
+      ...over,
+    })
+      .setProtectedHeader({ alg: 'ES256', kid })
       .setSubject(ORG)
       .setIssuer(iss)
       .setExpirationTime('15m')
       .sign(signKey);
 
   beforeAll(async () => {
-    const pair = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
+    const pair = await generateKeyPair('ES256');
     key = pair.privateKey;
-    const jwk = { ...(await exportJWK(pair.publicKey)), kid, use: 'sig', alg: 'EdDSA' };
+    const jwk = { ...(await exportJWK(pair.publicKey)), kid, use: 'sig', alg: 'ES256' };
     server = createServer(async (req, res) => {
       calls.push({ path: req.url!, apiKey: req.headers['x-api-key'] as string | undefined });
       const send = (s: number, b: unknown) => (res.writeHead(s, { 'content-type': 'application/json' }), res.end(JSON.stringify(b)));
@@ -35,9 +41,9 @@ describe('ControlPlaneClient (snapshot assinado)', () => {
       if (behaviour === '500') return send(500, {});
       if (behaviour === 'wrong-iss') return send(200, { token: await sign({}, key, 'outro-emissor') });
       if (behaviour === 'wrong-product') return send(200, { token: await sign({ product: 'rocket' }) });
-      if (behaviour === 'wrong-sub') return send(200, { token: await new SignJWT({ product: 'fixer' }).setProtectedHeader({ alg: 'EdDSA', kid }).setSubject('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb').setIssuer(ISS).setExpirationTime('5m').sign(key) });
+      if (behaviour === 'wrong-sub') return send(200, { token: await new SignJWT({ product: 'fixer' }).setProtectedHeader({ alg: 'ES256', kid }).setSubject('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb').setIssuer(ISS).setExpirationTime('5m').sign(key) });
       if (behaviour === 'forged') {
-        const other = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
+        const other = await generateKeyPair('ES256');
         return send(200, { token: await sign({ mode: 'full' }, other.privateKey) });
       }
       return send(200, { token: await sign() });
@@ -49,13 +55,12 @@ describe('ControlPlaneClient (snapshot assinado)', () => {
 
   const client = () => new ControlPlaneClient({ url, apiKey: 'cp_chave', product: 'fixer', issuer: ISS } as ControlPlaneConfig);
 
-  it('valida o snapshot pelo JWKS e devolve as claims', async () => {
+  it('valida o snapshot ES256 pelo JWKS e devolve modo, versão e só as capacidades do namespace fixer', async () => {
     behaviour = 'ok';
     calls = [];
-    const claims = await client().snapshot(ORG);
-    expect(claims).toMatchObject({ sub: ORG, product: 'fixer', mode: 'full', ver: 3, status: 'active' });
-    expect(claims!.ent.users).toEqual({ kind: 'limit', value: 5 });
-    expect(calls[0]).toEqual({ path: `/v1/orgs/${ORG}/entitlements?product=fixer`, apiKey: 'cp_chave' });
+    const snap = await client().snapshot(ORG);
+    expect(snap).toEqual({ mode: 'full', version: 3, ent: { 'fixer.users': 5, 'fixer.service_orders_per_month': null, 'fixer.fiscal': true } });
+    expect(calls.find((c) => c.path.startsWith('/v1/'))).toEqual({ path: `/v1/orgs/${ORG}/entitlements?product=fixer`, apiKey: 'cp_chave' });
   });
 
   it('organização sem assinatura neste produto (404) vira null', async () => {

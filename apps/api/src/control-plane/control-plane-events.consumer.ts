@@ -1,11 +1,11 @@
 import { Injectable, Logger, OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
 import amqp, { type Channel, type ChannelModel, type ConsumeMessage } from 'amqplib';
 import { z } from 'zod';
-import { MembershipService } from '../tenancy/membership.service.js';
+import { FixerDirectoryStore } from '../tenancy/fixer-directory.store.js';
 import { TenantContext } from '../tenancy/tenant-context.js';
 import { ControlPlaneConfig } from './control-plane.config.js';
+import { FiscalPartyService } from './fiscal-party.service.js';
 import { LicenseService } from './license.service.js';
-import { ProvisioningService } from './provisioning.service.js';
 
 /** Envelope publicado pelo control plane (`mg.control-plane`, routing key `<evento>.v1`). `tenantId` é a organização. */
 const Envelope = z.object({
@@ -17,16 +17,28 @@ const Envelope = z.object({
 });
 export type ControlPlaneEvent = z.infer<typeof Envelope>;
 
-const BINDINGS = ['organization.created.v1', 'subscription.*.v1', 'entitlements.changed.v1', 'identity.member_ready.v1'];
+const BINDINGS = ['subscription.*.v1', 'entitlements.changed.v1', 'identity.member_access.v1', 'organization.parties.changed.v1'];
+
+/** `identity.member_access.v1` (docs/events/control-plane/identity.member_access.v1.json da platform): estado completo do acesso, versão por membro. */
+const Grant = z.object({ stores: z.union([z.literal('*'), z.array(z.string().uuid())]), permissions: z.array(z.string().min(1)) });
+const MemberAccessData = z.object({
+  userId: z.string().uuid(),
+  keycloakSub: z.string().min(1).max(128),
+  version: z.number().int().min(1),
+  status: z.enum(['active', 'disabled']),
+  accountRole: z.string().min(1),
+  access: z.array(z.object({ namespace: z.string().min(1), grants: z.array(Grant) })),
+});
 const MAX_ATTEMPTS = 5;
 const RETRY_DELAY_MS = 5_000;
 
 /**
- * Mantém o Fixer alinhado ao control plane da Max Gateway:
- *  - `organization.created`: grava o perfil (dono) da organização;
- *  - eventos de assinatura/licença DO NOSSO PRODUTO: garantem papéis iniciais (no início do trial) e atualizam a licença
- *    com o snapshot assinado, que é a fonte da verdade (o evento só avisa que algo mudou).
- * Entrega pelo menos uma vez e fora de ordem: tudo aqui é idempotente. Falha reprocessa; esgotadas as tentativas vai para a DLQ.
+ * Mantém o Fixer alinhado ao control plane da Max Gateway (caminho rápido; o sync do diretório `/v2` reconcilia):
+ *  - eventos de assinatura e licença DO NOSSO PRODUTO: atualizam a licença com o snapshot assinado, que é a fonte da verdade (o evento só avisa que mudou);
+ *  - `identity.member_access`: grava o acesso calculado do membro (ou o tira, se desativado), pela regra de versão do `FixerDirectoryStore`;
+ *  - `organization.parties.changed`: esquece os titulares lidos da conta (o titular fiscal é relido no control plane; o cache curto limita as outras instâncias).
+ * Contas, membros e acesso nascem no control plane; o Fixer não provisiona papel. Entrega pelo menos uma vez e fora de ordem: tudo aqui é idempotente.
+ * Falha reprocessa; esgotadas as tentativas vai para a DLQ.
  */
 @Injectable()
 export class ControlPlaneEventsConsumer implements OnModuleInit, OnApplicationShutdown {
@@ -38,9 +50,9 @@ export class ControlPlaneEventsConsumer implements OnModuleInit, OnApplicationSh
 
   constructor(
     private readonly cfg: ControlPlaneConfig,
-    private readonly provisioning: ProvisioningService,
     private readonly license: LicenseService,
-    private readonly membership: MembershipService,
+    private readonly directory: FixerDirectoryStore,
+    private readonly parties: FiscalPartyService,
   ) {}
 
   onModuleInit(): void {
@@ -118,30 +130,25 @@ export class ControlPlaneEventsConsumer implements OnModuleInit, OnApplicationSh
   }
 
   /** Aplica um evento. Público para teste: não depende do RabbitMQ. */
-  async handle(event: ControlPlaneEvent): Promise<'provisioned' | 'refreshed' | 'member' | 'ignored'> {
-    return TenantContext.run(event.tenantId, async () => {
-      const type = event.type.replace(/\.v\d+$/, '');
-      if (type === 'organization.created') {
-        await this.provisioning.provision({ slug: str(event.data.slug), name: str(event.data.legalName), ownerEmail: str(event.data.ownerEmail) });
-        return 'provisioned';
-      }
-      if (type === 'identity.member_ready') {
-        // Membro da organização (não é por produto): quem participa de qual oficina vem daqui, não do claim do token.
-        const keycloakId = str(event.data.keycloakSub);
-        const email = str(event.data.email);
-        if (!keycloakId || !email) return 'ignored';
-        await this.membership.record({ keycloakId, email, role: str(event.data.role) ?? 'member' });
-        return 'member';
-      }
-      const ours = event.data.product === this.cfg.product;
-      if (ours && type === 'subscription.trial_started') await this.provisioning.provision();
-      if (ours && (type.startsWith('subscription.') || type === 'entitlements.changed')) {
-        await this.license.refresh();
-        return 'refreshed';
-      }
-      return ours && type === 'subscription.trial_started' ? 'provisioned' : 'ignored';
-    });
+  async handle(event: ControlPlaneEvent): Promise<'refreshed' | 'member' | 'parties' | 'ignored'> {
+    const type = event.type.replace(/\.v\d+$/, '');
+    if (type === 'identity.member_access') {
+      // Contrato fora do schema lança: reprocessa e vai para a DLQ (nunca grava acesso adivinhado).
+      const d = MemberAccessData.parse(event.data);
+      if (d.status === 'disabled') await this.directory.removeMember(event.tenantId, d.keycloakSub, d.version);
+      else await this.directory.applyAccess({ orgId: event.tenantId, keycloakSub: d.keycloakSub, userId: d.userId, email: null, accountRole: d.accountRole, access: d.access, version: d.version });
+      return 'member';
+    }
+    if (type === 'organization.parties.changed') {
+      this.parties.invalidate(event.tenantId);
+      return 'parties';
+    }
+    if (event.data.product !== this.cfg.product) return 'ignored';
+    if (type.startsWith('subscription.') || type === 'entitlements.changed') {
+      await TenantContext.run(event.tenantId, () => this.license.refresh());
+      return 'refreshed';
+    }
+    return 'ignored';
   }
 }
 
-const str = (v: unknown) => (typeof v === 'string' && v ? v : null);

@@ -1,38 +1,80 @@
-import type { DirectoryStore } from '@max-gateway/directory-sync';
+import type { DirectoryMember, DirectoryOrg, DirectoryStore } from '@max-gateway/directory-sync';
+import { Prisma } from '@fixer/db';
 import type { SystemPrismaService } from '../prisma/system-prisma.service.js';
 
-/** Origem dos vínculos que o sync administra. Convites feitos pela tela de acessos do Fixer ficam `local` e o sync nunca os remove. */
-const SOURCE = 'control_plane';
+/** Estado de acesso de um membro como o control plane o publica (diretório `/v2` ou `identity.member_access.v1`). */
+export interface MemberAccessState {
+  orgId: string;
+  keycloakSub: string;
+  userId: string;
+  /** `null` no evento (sem dado pessoal): mantém o e-mail já gravado. */
+  email: string | null;
+  accountRole: string;
+  access: DirectoryMember['access'];
+  version: number;
+}
 
 /**
- * Registro de organizações e membros do Fixer (`OrgProfile` e `OrgMembership`) a partir do diretório do control plane
- * (`@max-gateway/directory-sync`). Atravessa organizações por natureza, então usa o cliente de sistema (ignora RLS), como o `MembershipService.orgsFor`.
+ * Projeção local do diretório do control plane (`OrgProfile` e `OrgMembership`), alimentada pelo `@max-gateway/directory-sync` (reconciliação) e pelo
+ * evento `identity.member_access.v1` (caminho rápido). Os dois trazem a MESMA versão por membro: o estado só é gravado se a versão não regride, então a
+ * leitura do diretório feita antes de uma revogação não devolve a permissão revogada. Atravessa organizações, então usa o cliente de sistema (sem RLS).
  */
 export class FixerDirectoryStore implements DirectoryStore {
-  constructor(private readonly system: Pick<SystemPrismaService, 'orgProfile' | 'orgMembership'>) {}
+  constructor(
+    private readonly system: Pick<SystemPrismaService, 'orgProfile' | 'orgMembership' | '$executeRaw'>,
+    /** Reconciliação da licença: o diretório traz o modo da conta; se a licença gravada diverge (evento perdido), ela é buscada de novo. */
+    private readonly licence?: { reconcile(orgId: string, mode: DirectoryOrg['mode']): Promise<void> },
+  ) {}
 
-  async upsertOrg(orgId: string, name: string): Promise<void> {
-    await this.system.orgProfile.upsert({ where: { orgId }, update: { name }, create: { orgId, name } });
+  async upsertOrg(org: DirectoryOrg): Promise<void> {
+    const data = { slug: org.slug, name: org.name, status: org.status, billingPartyId: org.billingPartyId };
+    await this.system.orgProfile.upsert({ where: { orgId: org.orgId }, update: data, create: { orgId: org.orgId, ...data } });
+    await this.licence?.reconcile(org.orgId, org.mode);
   }
 
-  async upsertMember(orgId: string, sub: string, role: string, email: string | null): Promise<void> {
-    const mail = email ?? '';
-    await this.system.orgMembership.upsert({
-      where: { orgId_keycloakId: { orgId, keycloakId: sub } },
-      // Não apaga o e-mail que já existe se o control plane não mandou um.
-      update: { role, source: SOURCE, ...(mail ? { email: mail } : {}) },
-      create: { orgId, keycloakId: sub, email: mail, role, source: SOURCE },
+  upsertMember(m: DirectoryMember): Promise<void> {
+    return this.applyAccess({ orgId: m.orgId, keycloakSub: m.keycloakSub, userId: m.userId, email: m.email, accountRole: m.accountRole, access: m.access, version: m.version });
+  }
+
+  /**
+   * Grava o estado ATIVO do membro se a versão não regride (idempotente: o mesmo estado pode chegar pelo evento e pelo diretório). Quem está `disabled` só
+   * volta com versão MAIOR: o estado de antes da saída, chegando atrasado, não o reativa.
+   */
+  async applyAccess(s: MemberAccessState): Promise<void> {
+    const access = JSON.stringify(s.access);
+    const email = s.email?.toLowerCase() ?? '';
+    await this.system.$executeRaw(Prisma.sql`
+      INSERT INTO "OrgMembership" ("orgId", "keycloakId", "userId", "email", "accountRole", "access", "status", "version", "updatedAt")
+      VALUES (${s.orgId}::uuid, ${s.keycloakSub}, ${s.userId}::uuid, ${email}, ${s.accountRole}, ${access}::jsonb, 'active', ${s.version}, now())
+      ON CONFLICT ("orgId", "keycloakId") DO UPDATE SET
+        "userId" = EXCLUDED."userId",
+        "email" = CASE WHEN EXCLUDED."email" = '' THEN "OrgMembership"."email" ELSE EXCLUDED."email" END,
+        "accountRole" = EXCLUDED."accountRole",
+        "access" = EXCLUDED."access",
+        "status" = 'active',
+        "version" = EXCLUDED."version",
+        "updatedAt" = now()
+      WHERE ("OrgMembership"."status" = 'active' AND "OrgMembership"."version" <= EXCLUDED."version")
+         OR ("OrgMembership"."status" = 'disabled' AND "OrgMembership"."version" < EXCLUDED."version")`);
+  }
+
+  /** Membro desativado (evento com `status: disabled`, versão `version`): fica marcado com o acesso vazio, a menos que já haja estado mais novo. */
+  async removeMember(orgId: string, keycloakSub: string, version: number): Promise<void> {
+    await this.system.orgMembership.updateMany({
+      where: { orgId, keycloakId: keycloakSub, version: { lte: version } },
+      data: { status: 'disabled', access: [], version },
     });
   }
 
   async memberSubsOf(orgId: string): Promise<string[]> {
-    const rows = await this.system.orgMembership.findMany({ where: { orgId, source: SOURCE }, select: { keycloakId: true } });
+    const rows = await this.system.orgMembership.findMany({ where: { orgId, status: 'active' }, select: { keycloakId: true } });
     return rows.map((r) => r.keycloakId);
   }
 
+  /** Quem o diretório deixou de listar: fica `disabled` com a versão que tinha (só volta com versão maior). */
   async removeMembers(orgId: string, subs: string[]): Promise<number> {
     if (subs.length === 0) return 0;
-    const r = await this.system.orgMembership.deleteMany({ where: { orgId, source: SOURCE, keycloakId: { in: subs } } });
+    const r = await this.system.orgMembership.updateMany({ where: { orgId, status: 'active', keycloakId: { in: subs } }, data: { status: 'disabled', access: [] } });
     return r.count;
   }
 
@@ -42,6 +84,6 @@ export class FixerDirectoryStore implements DirectoryStore {
   }
 
   async countMembers(): Promise<number> {
-    return this.system.orgMembership.count({ where: { source: SOURCE } });
+    return this.system.orgMembership.count({ where: { status: 'active' } });
   }
 }

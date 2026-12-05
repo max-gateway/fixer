@@ -3,6 +3,7 @@ import type { Response } from 'express';
 import { CurrentUser, type AuthUser } from '../auth/auth.decorators.js';
 import { RequirePermission } from '../auth/permissions.js';
 import { RequireFeature } from '../control-plane/feature.guard.js';
+import { ENTITLEMENT } from '../control-plane/plan-limits.service.js';
 import { parse } from '../common/parse.js';
 import { callerFrom, pickCatalog, type PlatformRequest } from '../catalog-platform/catalog-platform.controller.js';
 import { FiscalObservationsService } from '../catalog-platform/fiscal-observations.service.js';
@@ -12,7 +13,7 @@ import { CreatePartSchema, InvoicesService, ItemActionSchema, ListQuerySchema } 
 import { ManifestService } from './sync/manifest.service.js';
 
 /** Notas de compra recebidas da SEFAZ e a conciliação dos itens (docs/specs/nfe-import.md §8 e §11). */
-@RequireFeature('fiscal')
+@RequireFeature(ENTITLEMENT.fiscal)
 @Controller('invoices')
 export class InvoicesController {
   constructor(

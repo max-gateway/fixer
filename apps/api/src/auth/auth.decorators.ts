@@ -9,6 +9,8 @@ export interface AuthUser {
   keycloakId: string;
   name: string;
   email: string;
+  /** Permissões do Fixer NESTA conta, calculadas pelo control plane (no modo `readonly` só as de leitura). */
+  permissions: readonly string[];
 }
 
 /** Usuário autenticado da requisição, já sincronizado na tabela User. */

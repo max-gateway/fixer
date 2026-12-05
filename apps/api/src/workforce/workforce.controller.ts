@@ -4,7 +4,6 @@ import { CurrentUser, type AuthUser } from '../auth/auth.decorators.js';
 import { RequirePermission } from '../auth/permissions.js';
 import { callerFrom, type PlatformRequest } from '../catalog-platform/catalog-platform.controller.js';
 import { parse } from '../common/parse.js';
-import { PrismaService } from '../prisma/prisma.service.js';
 import { WorkforceService } from './workforce.service.js';
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a data no formato AAAA-MM-DD');
@@ -64,15 +63,13 @@ const Terminate = z.object({ terminatedOn: isoDate, reason: z.string().trim().mi
 export class WorkforceController {
   constructor(
     private readonly workforce: WorkforceService,
-    private readonly prisma: PrismaService,
   ) {}
 
   /** O que a pessoa pode fazer na tela (esconde botões; a API continua sendo quem recusa). */
   @Get('access')
   @RequirePermission('workforce.read')
   async access(@CurrentUser() user: AuthUser) {
-    const manage = (await this.prisma.rolePermission.count({ where: { permission: { key: 'workforce.manage' }, role: { users: { some: { userId: user.id } } } } })) > 0;
-    return { manage };
+    return { manage: user.permissions.includes('workforce.manage') };
   }
 
   @Get('people')

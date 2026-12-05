@@ -1,14 +1,27 @@
 import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
+import { LicenceContractError } from '@max-gateway/tenancy';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { LicenseService } from './license.service.js';
+import { FIXER_NAMESPACE } from '../auth/permissions.catalog.js';
 
-/** Chaves de direito que o Fixer entende. O plano as define no control plane (API admin); chave ausente = sem restrição. */
+const hasFixerPermission = (access: unknown) =>
+  Array.isArray(access) && access.some((a: { namespace?: unknown; grants?: { permissions?: unknown[] }[] }) => a?.namespace === FIXER_NAMESPACE && (a.grants ?? []).some((g) => (g.permissions?.length ?? 0) > 0));
+
+/**
+ * Capacidades do Fixer, declaradas no manifesto (`control-plane.manifest.json`, namespace `fixer`). A licença é completa: toda capacidade vem, com o
+ * valor do plano ou o padrão do manifesto. Chave ausente ou de tipo errado é ERRO DE CONTRATO (falha fechado), nunca "sem restrição".
+ */
 export const ENTITLEMENT = {
-  /** limit: máximo de usuários ativos. -1 = ilimitado. */
-  users: 'users',
-  /** metered: máximo de ordens de serviço criadas por mês. -1 = ilimitado. */
-  ordersPerMonth: 'service_orders_per_month',
+  /** limit: máximo de pessoas com acesso à oficina. `null` = sem limite. */
+  users: 'fixer.users',
+  /** limit: máximo de ordens de serviço abertas por mês. `null` = sem limite. */
+  ordersPerMonth: 'fixer.service_orders_per_month',
+  /** flag: módulo fiscal (notas de compra, precificação, custos, contas a pagar). */
+  fiscal: 'fixer.fiscal',
 } as const;
+
+/** Métricas de consumo informadas ao control plane (`PUT /v1/usage`): medição, não cota. */
+export const USAGE_METRIC = { users: 'users', ordersPerMonth: 'service_orders_per_month' } as const;
 
 /** Início do mês corrente em Brasília (o Brasil não tem horário de verão desde 2019, então -03:00 fixo). */
 export function monthStart(now: Date = new Date()): Date {
@@ -16,11 +29,18 @@ export function monthStart(now: Date = new Date()): Date {
   return new Date(`${ym}-01T00:00:00-03:00`);
 }
 
+/**
+ * Licença fora do contrato (capacidade ausente ou com tipo errado): falha fechado com 503, não 500 genérico e nunca liberação. A mensagem do
+ * `LicenceContractError` do `@max-gateway/tenancy` diz qual chave faltou (manifesto não aplicado no control plane, em geral).
+ */
+const contractError = (key: string) =>
+  new HttpException({ statusCode: 503, error: 'licence_contract', message: new LicenceContractError(key).message, key }, HttpStatus.SERVICE_UNAVAILABLE);
+
 const paymentRequired = (error: string, message: string, extra: object = {}) =>
   new HttpException({ statusCode: 402, error, message, ...extra }, HttpStatus.PAYMENT_REQUIRED);
 
 /**
- * Aplica os direitos do plano da organização atual. Sem licença conhecida (instalação legada) nada é limitado.
+ * Aplica as capacidades da licença da organização atual (o `LicenseGuard` já barrou quem está sem licença).
  * Os limites são conferidos na hora de criar (leitura e conta são baratas e só rodam quando o plano define o limite).
  * Duas criações simultâneas no último lugar podem passar uma acima: aceitável para um limite comercial, e sem lock global.
  */
@@ -31,47 +51,47 @@ export class PlanLimits {
     private readonly license: LicenseService,
   ) {}
 
-  /** Valor numérico do direito, ou `null` quando não há limite (sem licença, chave ausente ou -1). */
+  /** Cota: número (teto) ou `null` (sem limite). Ausente ou não numérica responde 503 (erro de contrato). */
   async limit(key: string): Promise<number | null> {
-    const ent = (await this.license.state()).entitlements?.[key];
-    if (!ent || typeof ent.value !== 'number' || ent.value < 0) return null;
-    return ent.value;
+    const ents = (await this.license.state()).entitlements;
+    const v = Object.hasOwn(ents, key) ? ents[key] : undefined;
+    if (v === null || typeof v === 'number') return v;
+    throw contractError(key);
   }
 
-  /** Funcionalidade do plano: só bloqueia se o plano a define explicitamente como desligada. */
+  /** Flag da licença. Ausente ou não booleana responde 503 (erro de contrato); `false` responde 402. */
   async assertFeature(key: string): Promise<void> {
-    const ent = (await this.license.state()).entitlements?.[key];
-    if (ent && ent.value === false) {
+    const ents = (await this.license.state()).entitlements;
+    const v = Object.hasOwn(ents, key) ? ents[key] : undefined;
+    if (typeof v !== 'boolean') throw contractError(key);
+    if (!v) {
       throw paymentRequired('feature_not_in_plan', 'Esta funcionalidade não está incluída no seu plano', { feature: key });
     }
   }
 
-  /** Um usuário NOVO só entra se couber no plano. Quem já existe sempre entra. */
-  async assertUserSlot(keycloakId: string): Promise<void> {
-    const max = await this.limit(ENTITLEMENT.users);
-    if (max === null) return;
-    const exists = await this.prisma.user.findFirst({ where: { keycloakId }, select: { id: true } });
-    if (exists) return;
-    const used = await this.prisma.user.count({ where: { active: true } });
-    if (used >= max) {
-      throw paymentRequired('plan_limit_reached', `Limite de ${max} usuário(s) do plano atingido`, { limit: ENTITLEMENT.users, max, used });
-    }
-  }
-
-  /** Vale antes de dar acesso a mais alguém (convite, reativação): conta os usuários ativos, sem exceção para quem já existe. */
+  /**
+   * Antes de dar acesso ao Fixer a mais alguém (convite, reativação, primeiro papel): quem já tem acesso ocupa assento. A cota é do Fixer
+   * (capacidade `fixer.users` do manifesto); quem entra e com que permissão é do control plane.
+   */
   async assertActiveUserSlot(): Promise<void> {
     const max = await this.limit(ENTITLEMENT.users);
     if (max === null) return;
-    const used = await this.prisma.user.count({ where: { active: true } });
+    const used = await this.seatsUsed();
     if (used >= max) {
-      throw paymentRequired('plan_limit_reached', `Limite de ${max} usuário(s) do plano atingido`, { limit: ENTITLEMENT.users, max, used });
+      throw paymentRequired('plan_limit_reached', `Limite de ${max} pessoa(s) do plano atingido`, { limit: ENTITLEMENT.users, max, used });
     }
   }
 
-  /** Para a tela de acessos: quantos usuários ativos cabem no plano (`max: null` = sem limite). */
+  /** Para a tela de acessos: quantas pessoas cabem no plano (`max: null` = sem limite). */
   async userSeats(): Promise<{ max: number | null; used: number }> {
-    const [max, used] = await Promise.all([this.limit(ENTITLEMENT.users), this.prisma.user.count({ where: { active: true } })]);
+    const [max, used] = await Promise.all([this.limit(ENTITLEMENT.users), this.seatsUsed()]);
     return { max, used };
+  }
+
+  /** Pessoas ativas da conta com alguma permissão do Fixer (projeção do acesso calculado pelo control plane). */
+  private async seatsUsed(): Promise<number> {
+    const rows = await this.prisma.orgMembership.findMany({ where: { status: 'active' }, select: { access: true } });
+    return rows.filter((r) => hasFixerPermission(r.access)).length;
   }
 
   async assertOrderSlot(now: Date = new Date()): Promise<void> {
@@ -90,9 +110,9 @@ export class PlanLimits {
   /** Consumo atual da organização do contexto, na forma que o control plane recebe. */
   async usage(now: Date = new Date()): Promise<Record<string, number>> {
     const [users, orders] = await Promise.all([
-      this.prisma.user.count({ where: { active: true } }),
+      this.seatsUsed(),
       this.prisma.serviceOrder.count({ where: { createdAt: { gte: monthStart(now) } } }),
     ]);
-    return { [ENTITLEMENT.users]: users, [ENTITLEMENT.ordersPerMonth]: orders };
+    return { [USAGE_METRIC.users]: users, [USAGE_METRIC.ordersPerMonth]: orders };
   }
 }
