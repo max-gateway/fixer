@@ -29,6 +29,8 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const session = await auth();
   // Multi-tenant: quem participa de mais de uma oficina precisa escolher antes de ver qualquer dado.
   const ctx = await getOrgContext();
+  // O Keycloak só autentica: quem entrou mas não tem acesso a nenhuma oficina (decisão do control plane) não vê o painel.
+  if (ctx.noAccess) redirect('/sem-acesso');
   if (ctx.needsChoice) redirect('/organizacoes');
   const current = ctx.active ? (await listOrganizations()).find((o) => o.id === ctx.active) : undefined;
   const org = ctx.active ? { name: current ? orgLabel(current) : `Oficina ${ctx.active.slice(0, 8)}`, canSwitch: ctx.orgs.length > 1 } : null;

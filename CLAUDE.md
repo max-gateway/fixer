@@ -12,6 +12,7 @@ Oficina: ordens de serviço, veículos, clientes, oportunidades. `docs`/`ARCHITE
 control plane para organizações e licença.
 
 ## Regras locais
+- **Keycloak só autentica** (regra do dono, 05/12/2026): o token diz quem é a pessoa; o acesso (conta, loja, papel) vem do control plane pelo diretório. Nunca ler `realm_access`/papel de realm nem pedir papel ou porta de login no Keycloak; quem autentica sem acesso recebe a tela `/sem-acesso` (lista vazia de `/me/organizations`).
 - `apps/notifications` e `apps/whatsapp` são **cópias legadas**: a fonte está em `platform/services/`. Não editar aqui.
 - `apps/control-plane` é um stub de provisionamento; o control plane de organizações é o da plataforma. Não criar cadastro de organização paralelo.
 - `packages/catalog` × `parts-search`: **a confirmar** o escopo antes de ampliar; preferir o catálogo global.

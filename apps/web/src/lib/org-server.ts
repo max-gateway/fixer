@@ -8,6 +8,7 @@ export type OrgSummary = { id: string; name: string | null; slug: string | null 
 const apiUrl = () => process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3000';
 
 const TTL_MS = 30_000;
+type Loaded = { list: OrgSummary[]; fromApi: boolean };
 const memo = new Map<string, { at: number; list: OrgSummary[] }>();
 const subOf = (token: string): string | null => {
   try {
@@ -18,35 +19,42 @@ const subOf = (token: string): string | null => {
 };
 
 /**
- * Oficinas do usuário, perguntando à API (que soma o claim do token com a participação registrada pelo control plane).
- * NÃO se confia só no claim do token: o Keycloak 26.0 o omite ao acaso para quem está em várias oficinas.
- * Memoizado por usuário por 30 s (e por requisição, via `cache`). Se a API estiver fora, cai para o claim.
+ * Oficinas em que o usuário ENTRA, perguntando à API (acesso calculado pelo control plane + licença). O Keycloak só autentica: estar logado não
+ * diz nada sobre acesso ao Fixer. `fromApi` diz se a resposta é a da API (então lista vazia = SEM ACESSO) ou o recurso de quando a API está fora
+ * (o claim do token, só para o seletor; nunca concede nada). Memoizado por usuário por 30 s (e por requisição, via `cache`).
  */
-export const listOrganizations = cache(async (): Promise<OrgSummary[]> => {
+const loadOrganizations = cache(async (): Promise<Loaded> => {
   const token = await getAccessToken();
-  if (!token) return [];
+  if (!token) return { list: [], fromApi: false };
   const sub = subOf(token);
   const hit = sub ? memo.get(sub) : undefined;
-  if (hit && Date.now() - hit.at < TTL_MS) return hit.list;
+  if (hit && Date.now() - hit.at < TTL_MS) return { list: hit.list, fromApi: true };
   try {
     const res = await fetch(`${apiUrl()}/me/organizations`, { cache: 'no-store', headers: { authorization: `Bearer ${token}` } });
     if (res.ok) {
       const list = ((await res.json()) as { organizations: OrgSummary[] }).organizations;
       if (sub) memo.set(sub, { at: Date.now(), list });
-      return list;
+      return { list, fromApi: true };
     }
   } catch {
     // API indisponível: o seletor ainda funciona com o que o token traz
   }
   // Só para o seletor: o claim é uma pista e nunca concede nada. A API confere a participação a cada chamada (404 se não for da pessoa).
-  return orgIdsFromToken(token).map((id) => ({ id, name: null, slug: null }));
+  return { list: orgIdsFromToken(token).map((id) => ({ id, name: null, slug: null })), fromApi: false };
 });
 
-/** Oficinas do usuário e qual está ativa (o cookie só vale se a oficina ainda for dele: um id adulterado não passa). */
-export async function getOrgContext(): Promise<ActiveOrg & { orgs: string[] }> {
-  const orgs = (await listOrganizations()).map((o) => o.id);
+/** Oficinas do usuário (ver `loadOrganizations`). */
+export const listOrganizations = async (): Promise<OrgSummary[]> => (await loadOrganizations()).list;
+
+/**
+ * Oficinas do usuário e qual está ativa (o cookie só vale se a oficina ainda for dele: um id adulterado não passa). `noAccess`: a API respondeu e a
+ * pessoa autenticou mas não entra em nenhuma oficina (sem papel no Fixer, conta sem licença, membro desativado): a interface mostra "sem acesso".
+ */
+export async function getOrgContext(): Promise<ActiveOrg & { orgs: string[]; noAccess: boolean }> {
+  const { list, fromApi } = await loadOrganizations();
+  const orgs = list.map((o) => o.id);
   const saved = (await cookies()).get(ORG_COOKIE)?.value;
-  return { orgs, ...pickActiveOrg(orgs, saved) };
+  return { orgs, noAccess: fromApi && orgs.length === 0, ...pickActiveOrg(orgs, saved) };
 }
 
 /**
