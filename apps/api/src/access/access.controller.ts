@@ -1,21 +1,16 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put } from '@nestjs/common';
 import { CurrentUser, type AuthUser } from '../auth/auth.decorators.js';
 import { RequirePermission } from '../auth/permissions.js';
 import { parse } from '../common/parse.js';
-import { AccessAudit } from './access-audit.service.js';
-import { AuditQuerySchema, CreateRoleSchema, InviteSchema, SetRolesSchema, UpdateRoleSchema } from './access.schemas.js';
+import { CreateRoleSchema, IdParam, InviteSchema, SetRolesSchema, UpdateRoleSchema } from './access.schemas.js';
 import { AccessService } from './access.service.js';
 
 /**
- * Controle de acesso da oficina: pessoas (`:sub` = id da pessoa no diretório), papéis e trilha de auditoria.
- * Leitura com `access.read`, mudanças com `access.manage`; as regras de negócio ficam no domínio, não aqui.
+ * Acessos da oficina (`:userId` e `:id` = ids do control plane). Leitura com `access.read`, mudanças com `access.manage`; quem decide as regras é o control plane.
  */
 @Controller('access')
 export class AccessController {
-  constructor(
-    private readonly access: AccessService,
-    private readonly audit: AccessAudit,
-  ) {}
+  constructor(private readonly access: AccessService) {}
 
   /** Sem permissão exigida: cada usuário pode saber o que ele mesmo pode fazer. */
   @Get('me')
@@ -37,20 +32,20 @@ export class AccessController {
 
   @Post('roles')
   @RequirePermission('access.manage')
-  createRole(@Body() body: unknown, @CurrentUser() user: AuthUser) {
-    return this.access.createRole(parse(CreateRoleSchema, body), user);
+  createRole(@Body() body: unknown) {
+    return this.access.createRole(parse(CreateRoleSchema, body));
   }
 
   @Patch('roles/:id')
   @RequirePermission('access.manage')
-  updateRole(@Param('id') id: string, @Body() body: unknown, @CurrentUser() user: AuthUser) {
-    return this.access.updateRole(id, parse(UpdateRoleSchema, body), user);
+  updateRole(@Param('id') id: string, @Body() body: unknown) {
+    return this.access.updateRole(parse(IdParam, id), parse(UpdateRoleSchema, body));
   }
 
   @Delete('roles/:id')
   @RequirePermission('access.manage')
-  deleteRole(@Param('id') id: string, @CurrentUser() user: AuthUser) {
-    return this.access.deleteRole(id, user);
+  deleteRole(@Param('id') id: string) {
+    return this.access.deleteRole(parse(IdParam, id));
   }
 
   @Get('members')
@@ -61,46 +56,34 @@ export class AccessController {
 
   @Post('members')
   @RequirePermission('access.manage')
-  invite(@Body() body: unknown, @CurrentUser() user: AuthUser) {
-    return this.access.invite(parse(InviteSchema, body), user);
+  invite(@Body() body: unknown) {
+    return this.access.invite(parse(InviteSchema, body));
   }
 
-  @Put('members/:sub/roles')
+  @Put('members/:userId/roles')
   @RequirePermission('access.manage')
-  setRoles(@Param('sub') sub: string, @Body() body: unknown, @CurrentUser() user: AuthUser) {
-    return this.access.setRoles(sub, parse(SetRolesSchema, body).roleIds, user);
+  setRoles(@Param('userId') userId: string, @Body() body: unknown) {
+    return this.access.setRoles(parse(IdParam, userId), parse(SetRolesSchema, body).roleIds);
   }
 
-  @Post('members/:sub/deactivate')
+  /** Volta ao padrão do papel da conta (sem atribuição própria no Fixer). */
+  @Delete('members/:userId/roles')
+  @RequirePermission('access.manage')
+  resetRoles(@Param('userId') userId: string) {
+    return this.access.resetRoles(parse(IdParam, userId));
+  }
+
+  @Post('members/:userId/deactivate')
   @HttpCode(200)
   @RequirePermission('access.manage')
-  deactivate(@Param('sub') sub: string, @CurrentUser() user: AuthUser) {
-    return this.access.setActive(sub, false, user);
+  deactivate(@Param('userId') userId: string) {
+    return this.access.deactivate(parse(IdParam, userId));
   }
 
-  @Post('members/:sub/reactivate')
+  @Post('members/:userId/reactivate')
   @HttpCode(200)
   @RequirePermission('access.manage')
-  reactivate(@Param('sub') sub: string, @CurrentUser() user: AuthUser) {
-    return this.access.setActive(sub, true, user);
-  }
-
-  @Post('members/:sub/setup-email')
-  @HttpCode(200)
-  @RequirePermission('access.manage')
-  setupEmail(@Param('sub') sub: string, @CurrentUser() user: AuthUser) {
-    return this.access.sendSetupEmail(sub, user);
-  }
-
-  @Delete('members/:sub')
-  @RequirePermission('access.manage')
-  remove(@Param('sub') sub: string, @CurrentUser() user: AuthUser) {
-    return this.access.remove(sub, user);
-  }
-
-  @Get('audit')
-  @RequirePermission('access.read')
-  auditLog(@Query() query: unknown) {
-    return this.audit.list(parse(AuditQuerySchema, query));
+  reactivate(@Param('userId') userId: string) {
+    return this.access.reactivate(parse(IdParam, userId));
   }
 }

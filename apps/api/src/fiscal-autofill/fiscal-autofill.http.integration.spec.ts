@@ -1,5 +1,6 @@
 import { tenantClient } from '../../test/db.js';
 import { randomBytes } from 'node:crypto';
+import { Global, Module } from '@nestjs/common';
 import type { CanActivate, ExecutionContext, INestApplication } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
@@ -7,8 +8,11 @@ import { PrismaClient } from '@fixer/db';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { acquireDbLock } from '../../test/fiscal/db-lock.js';
+import { startFakeControlPlane } from '../../test/fiscal/fake-control-plane.js';
 import { PermissionGuard } from '../auth/permission.guard.js';
 import { CnpjLookupClient } from '../cnpj-lookup/cnpj-lookup.client.js';
+import { ControlPlaneConfig } from '../control-plane/control-plane.config.js';
+import { FiscalPartyService } from '../control-plane/fiscal-party.service.js';
 import { FiscalSettingsModule } from '../fiscal-settings/fiscal-settings.module.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
 import { FiscalAutofillModule } from './fiscal-autofill.module.js';
@@ -20,12 +24,14 @@ import { FiscalAutofillModule } from './fiscal-autofill.module.js';
  */
 const URL = process.env.FISCAL_TEST_DATABASE_URL;
 const USER = 'itest-autofill-user';
-const ROLE = 'itest-autofill-role';
 const CNPJ = '11222333000181';
+
+/** Permissões do usuário de teste, como o control plane as calcularia (o `PermissionGuard` real lê daqui). */
+let granted: string[] = [];
 
 class FakeAuthGuard implements CanActivate {
   canActivate(ctx: ExecutionContext) {
-    ctx.switchToHttp().getRequest().user = { id: USER, keycloakId: USER, name: 'Teste', email: 'itest-autofill@x.test' };
+    ctx.switchToHttp().getRequest().user = { id: USER, keycloakId: USER, name: 'Teste', email: 'itest-autofill@x.test', permissions: granted };
     return true;
   }
 }
@@ -49,6 +55,7 @@ describe.skipIf(!URL)('Preenchimento automático da configuração fiscal por HT
   let db: PrismaClient;
   let release: () => Promise<void>;
   const env = { ...process.env };
+  let cp: Awaited<ReturnType<typeof startFakeControlPlane>>;
 
   const cleanup = async () => {
     await db.fiscalFieldProvenance.deleteMany();
@@ -56,10 +63,6 @@ describe.skipIf(!URL)('Preenchimento automático da configuração fiscal por HT
     await db.fiscalAuditLog.deleteMany({ where: { userId: USER } });
     await db.fiscalCredential.deleteMany();
     await db.tenantFiscalSettings.deleteMany();
-    await db.userRole.deleteMany({ where: { userId: USER } });
-    await db.rolePermission.deleteMany({ where: { roleId: ROLE } });
-    await db.role.deleteMany({ where: { id: ROLE } });
-    await db.permission.deleteMany({ where: { id: { startsWith: 'itest-autofill-' } } });
     await db.user.deleteMany({ where: { id: USER } });
   };
 
@@ -74,15 +77,17 @@ describe.skipIf(!URL)('Preenchimento automático da configuração fiscal por HT
     if ((await db.fiscalCredential.count()) > 0) throw new Error('Há credencial fiscal no banco: recusando rodar o teste de integração');
     await cleanup();
     await db.user.create({ data: { id: USER, keycloakId: USER, name: 'Teste', email: 'itest-autofill@x.test' } });
-    await db.role.create({ data: { id: ROLE, name: 'itest-autofill-role' } });
-    for (const key of ['fiscal.manage', 'invoices.read']) {
-      const perm = await db.permission.upsert({ where: { key }, create: { id: `itest-autofill-${key}`, key, label: key }, update: {} });
-      await db.rolePermission.create({ data: { roleId: ROLE, permissionId: perm.id } });
-    }
-    await db.userRole.create({ data: { userId: USER, roleId: ROLE } });
+    granted = ['fiscal.manage', 'invoices.read'];
+
+    // A empresa da oficina é o titular no control plane (falso, em HTTP), pelo `FiscalPartyService` de verdade; no app o módulo dele é global.
+    cp = await startFakeControlPlane();
+    const cfg = { url: cp.url, apiKey: cp.apiKey };
+    @Global()
+    @Module({ providers: [{ provide: ControlPlaneConfig, useValue: cfg }, FiscalPartyService], exports: [FiscalPartyService] })
+    class ControlPlaneTestModule {}
 
     const moduleRef = await Test.createTestingModule({
-      imports: [PrismaModule, FiscalAutofillModule, FiscalSettingsModule],
+      imports: [PrismaModule, ControlPlaneTestModule, FiscalAutofillModule, FiscalSettingsModule],
       providers: [
         { provide: APP_GUARD, useClass: FakeAuthGuard },
         { provide: APP_GUARD, useClass: PermissionGuard },
@@ -97,6 +102,7 @@ describe.skipIf(!URL)('Preenchimento automático da configuração fiscal por HT
 
   afterAll(async () => {
     await app?.close();
+    await cp?.close();
     if (db) await cleanup();
     await db?.$disconnect();
     process.env = env;
@@ -117,7 +123,9 @@ describe.skipIf(!URL)('Preenchimento automático da configuração fiscal por HT
     expect(res.body).toMatchObject({ cnpj: CNPJ, reset: 'NENHUM', needsRegime: false, simplesOptant: true });
 
     const s = await db.tenantFiscalSettings.findFirst();
-    expect(s).toMatchObject({ cnpj: CNPJ, legalName: 'OFICINA DO ZE LTDA', ufCode: 26, municipalityIbge: '2611606', taxRegime: 'SIMPLES', cnae: '4520001', lc116Item: '14.01' });
+    // CNPJ e razão social são do titular no control plane (a empresa escolhida), não da configuração local.
+    expect(cp.parties).toEqual([expect.objectContaining({ kind: 'company', document: CNPJ, name: 'OFICINA DO ZE LTDA', status: 'active' })]);
+    expect(s).toMatchObject({ ufCode: 26, municipalityIbge: '2611606', taxRegime: 'SIMPLES', cnae: '4520001', lc116Item: '14.01' });
 
     const prov = await http().get('/fiscal/autofill').expect(200);
     expect(prov.body.simplesOptant).toBe(true);

@@ -8,7 +8,6 @@ function setup(user: Record<string, unknown> = {}) {
     id: 'u1',
     name: 'Ana',
     email: 'ana@x.com',
-    active: true,
     ...user,
   });
   const config = { issuer: 'http://kc/realms/r', jwksUrl: new URL('http://kc/realms/r/certs') };
@@ -44,8 +43,10 @@ describe('AuthService.syncUser', () => {
     await expect(sync({ email: 'a@x.com' })).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
-  it('rejeita usuário desativado', async () => {
-    const { sync } = setup({ active: false });
-    await expect(sync({ sub: 'k', email: 'a@x.com' })).rejects.toBeInstanceOf(UnauthorizedException);
+  it('authenticatePayload devolve as permissões resolvidas pelo control plane (não consulta papel local)', async () => {
+    const { upsert } = setup();
+    const config = { issuer: 'http://kc/realms/r', jwksUrl: new URL('http://kc/realms/r/certs') };
+    const service = new AuthService(config as never, { user: { upsert } } as never);
+    expect(await service.authenticatePayload({ sub: 'k', email: 'a@x.com' }, ['invoices.read'])).toMatchObject({ id: 'u1', permissions: ['invoices.read'] });
   });
 });

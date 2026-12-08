@@ -13,12 +13,12 @@ function build(payload: object | Error, memberOf: Record<string, string[]> = {},
     return payload;
   });
   const findMany = vi.fn(async ({ where }: { where: { orgId: { in: string[] } } }) => profiles.filter((p) => where.orgId.in.includes(p.orgId)));
-  const membership = { orgsFor: vi.fn(async (sub: string) => memberOf[sub] ?? []) };
-  const controller = new MeController({ verify } as never, { orgProfile: { findMany } } as never, membership as never);
-  return { controller, findMany, membership };
+  const directory = { accessOf: vi.fn(async (sub: string) => (memberOf[sub] ?? []).map((orgId) => ({ orgId, mode: 'full', accountRole: 'member', access: [] }))) };
+  const controller = new MeController({ verify } as never, { orgProfile: { findMany } } as never, directory as never);
+  return { controller, findMany, directory };
 }
 
-describe('GET /me/organizations (só as organizações que o registro confirma)', () => {
+describe('GET /me/organizations (só as contas em que o acesso do control plane deixa entrar)', () => {
   it('lista as oficinas do usuário com o nome de cada uma, e só elas', async () => {
     const { controller, findMany } = build({ sub: 'u1' }, { u1: [A] }, [
       { orgId: A, slug: 'a', name: 'Alfa' },
@@ -57,6 +57,6 @@ describe('GET /me/organizations (só as organizações que o registro confirma)'
     await expect(bad.controller.organizations('Bearer lixo')).rejects.toBeInstanceOf(UnauthorizedException);
     expect(ok.findMany).not.toHaveBeenCalled();
     expect(bad.findMany).not.toHaveBeenCalled();
-    expect(ok.membership.orgsFor).not.toHaveBeenCalled();
+    expect(ok.directory.accessOf).not.toHaveBeenCalled();
   });
 });

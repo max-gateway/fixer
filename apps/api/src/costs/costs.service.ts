@@ -1,3 +1,4 @@
+import { FiscalPartyService } from '../control-plane/fiscal-party.service.js';
 import { ConflictException, Injectable } from '@nestjs/common';
 import { Prisma } from '@fixer/db';
 import { z } from 'zod';
@@ -29,13 +30,14 @@ export class CostsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly engine: CostEngineClient,
+    private readonly party: FiscalPartyService,
   ) {}
 
-  /** CNPJ da oficina no cost-engine; sem CNPJ cadastrado não há empresa para ratear. */
+  /** CNPJ e razão social da oficina no cost-engine (do titular escolhido, no control plane); sem empresa escolhida não há o que ratear. */
   private async cnpj(): Promise<{ cnpj: string; name: string }> {
-    const s = await this.prisma.tenantFiscalSettings.findFirst({ select: { cnpj: true, legalName: true } });
-    if (!s?.cnpj) throw new ConflictException('Cadastre o CNPJ da oficina em Cadastro da oficina antes de configurar os custos.');
-    return { cnpj: s.cnpj, name: s.legalName || `Oficina ${s.cnpj}` };
+    const p = await this.party.current();
+    if (!p) throw new ConflictException('Escolha a empresa da oficina em Cadastro da oficina antes de configurar os custos.');
+    return { cnpj: p.cnpj, name: p.legalName };
   }
 
   private async settings() {

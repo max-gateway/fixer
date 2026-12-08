@@ -54,14 +54,14 @@ describe('schemas', () => {
 });
 
 describe('FiscalSettingsService.updateSettings', () => {
-  it('grava só os campos informados e nunca toca em cnpj/legalName/ufCode (do fluxo de credenciais)', async () => {
+  it('grava só os campos informados e nunca toca na empresa (partyId) nem na UF (do fluxo de credenciais)', async () => {
     const { prisma, service } = setup();
     await service.updateSettings({ taxRegime: 'SIMPLES', issRate: 2.5 });
     const call = prisma.tenantFiscalSettings.upsert.mock.calls[0][0];
     expect(call.where).toEqual({ orgId: TEST_ORG });
     expect(call.update).toEqual({ taxRegime: 'SIMPLES', issRate: 2.5 });
-    expect(Object.keys(call.create)).not.toContain('cnpj');
-    expect(Object.keys(call.update)).not.toContain('cnpj');
+    expect(Object.keys(call.create)).not.toContain('partyId');
+    expect(Object.keys(call.update)).not.toContain('partyId');
   });
 
   it('marca como MANUAL só o que mudou, para o preenchimento automático não sobrescrever', async () => {

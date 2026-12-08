@@ -24,6 +24,7 @@ function fakeDb(init: { settings?: Row | null; provenance?: Row[]; profile?: Row
     tenantFiscalSettings: {
       findUnique: vi.fn(async () => (state.settings ? { ...state.settings } : null)),
       update: vi.fn(async ({ data }: { data: Row }) => (state.settings = { ...state.settings, ...data })),
+      upsert: vi.fn(async ({ create, update }: { create: Row; update: Row }) => (state.settings = state.settings ? { ...state.settings, ...update } : { ...create })),
     },
     fiscalFieldProvenance: {
       findMany: vi.fn(async () => [...state.provenance.values()]),
@@ -78,26 +79,32 @@ interface Extra {
 function make(init: Parameters<typeof fakeDb>[0] = {}, lookup: unknown = lookupResult(), extra: Extra = {}) {
   const { db, state } = fakeDb(init);
   const cnpjLookup = { lookup: vi.fn(async () => (lookup instanceof Error ? Promise.reject(lookup) : lookup)) };
-  // O CredentialService real grava cnpj/razão social/UF; aqui o fake faz o mesmo no estado.
-  const credentials = {
-    updateSettings: vi.fn(async (input: Row) => {
-      state.settings = { orgId: TEST_ORG, cnae: null, lc116Item: null, municipalityIbge: null, taxRegime: null, issRate: null, municipalServiceCode: null, ufCode: null, ...state.settings, ...input };
-      return input;
+  // A empresa é o titular do control plane. No fake, `state.settings.cnpj` faz o papel do titular escolhido (o banco real só guarda `partyId`):
+  // `bindDocument` escolhe o titular do certificado, como o FiscalPartyService real (que o cadastra na conta se faltar).
+  const asParty = () => (state.settings?.cnpj ? { partyId: 'p1', cnpj: String(state.settings.cnpj), legalName: 'OFICINA DO ZE LTDA', tradeName: null, status: 'active' as const } : null);
+  const party = {
+    current: vi.fn(async () => asParty()),
+    bindDocument: vi.fn(async (cnpj: string, _legalName: string | undefined) => {
+      state.settings = { orgId: TEST_ORG, cnae: null, lc116Item: null, municipalityIbge: null, taxRegime: null, issRate: null, municipalServiceCode: null, ufCode: null, ...state.settings, cnpj };
+      return asParty()!;
     }),
+  };
+  const credentials = {
     openMaterial: vi.fn(async () => ({ environment: 'PRODUCTION', keyPem: 'k', certPem: 'c', chainPem: [] })),
   };
-  const service = new FiscalAutofillService(db as never, cnpjLookup as never, credentials as never, extra.nfse as never, extra.integra as never);
-  return { service, state, db, cnpjLookup, credentials };
+  const service = new FiscalAutofillService(db as never, cnpjLookup as never, credentials as never, party as never, extra.nfse as never, extra.integra as never);
+  return { service, state, db, cnpjLookup, credentials, party };
 }
 
 const field = (r: Awaited<ReturnType<FiscalAutofillService['run']>>, f: string) => r.fields.find((x) => x.field === f);
 
 describe('FiscalAutofillService.run', () => {
   it('oficina nova do Simples: empresa, município, regime, CNAE e serviço 14.01, com a origem de cada um', async () => {
-    const { service, state, credentials } = make();
+    const { service, state, party } = make();
     const r = await service.run({ cnpj: '11.222.333/0001-81' }, actor);
 
-    expect(credentials.updateSettings).toHaveBeenCalledWith({ cnpj: CNPJ, legalName: 'OFICINA DO ZE LTDA', ufCode: 26 }, actor);
+    expect(party.bindDocument).toHaveBeenCalledWith(CNPJ, 'OFICINA DO ZE LTDA'); // razão social da Receita só para cadastrar o titular, se faltar
+    expect(state.settings).toMatchObject({ ufCode: 26 });
     expect(state.settings).toMatchObject({ municipalityIbge: '2611606', taxRegime: 'SIMPLES', cnae: '4520001', lc116Item: '14.01' });
     expect(r).toMatchObject({ cnpj: CNPJ, reset: 'NENHUM', needsRegime: false, simplesOptant: true });
     expect(field(r, 'lc116Item')).toMatchObject({ outcome: 'PREENCHIDO', source: 'TAX_RULES_DEFAULT', confidence: 'INFERIDO' });
@@ -177,10 +184,10 @@ describe('FiscalAutofillService.run', () => {
     expect(state.settings!.cnae).toBe('4530703');
   });
 
-  it('consulta de CNPJ fora do ar: grava só o CNPJ e segue', async () => {
-    const { service, state, credentials } = make({}, new HttpException('Serviço de consulta de CNPJ indisponível.', 502));
+  it('consulta de CNPJ fora do ar: escolhe o titular e segue', async () => {
+    const { service, state, party } = make({}, new HttpException('Serviço de consulta de CNPJ indisponível.', 502));
     const r = await service.run({ cnpj: CNPJ }, actor);
-    expect(credentials.updateSettings).toHaveBeenCalledWith({ cnpj: CNPJ }, actor);
+    expect(party.bindDocument).toHaveBeenCalledWith(CNPJ, undefined); // sem razão social: o titular só é escolhido se a conta já o tem
     expect(r.steps.map((s) => s.status)).toEqual(['FALHOU', 'PULADO', 'PULADO', 'PULADO', 'PULADO', 'PULADO']);
     expect(state.settings!.taxRegime).toBeNull();
     expect(r.needsRegime).toBe(true);
@@ -206,8 +213,8 @@ describe('FiscalAutofillService.run', () => {
     expect(state.settings).toMatchObject({ taxRegime: 'PRESUMIDO', issRate: null, municipalityIbge: '2611606' });
   });
 
-  it('sem CNPJ salvo nem informado: erro claro', async () => {
-    await expect(make().service.run({}, actor)).rejects.toThrow(/certificado ou cadastre o CNPJ/);
+  it('sem empresa escolhida nem CNPJ informado: erro claro', async () => {
+    await expect(make().service.run({}, actor)).rejects.toThrow(/certificado ou escolha a empresa/);
     await expect(make().service.run({ cnpj: '123' }, actor)).rejects.toThrow(/CNPJ inválido/);
   });
 });

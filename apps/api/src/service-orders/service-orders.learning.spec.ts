@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ConflictException } from '@nestjs/common';
 import { ServiceOrdersService } from './service-orders.service.js';
 
-const user = { id: 'u1', keycloakId: 'k', name: 'Ana', email: 'a@x.com' };
+const user = { id: 'u1', keycloakId: 'k', name: 'Ana', email: 'a@x.com', permissions: [] };
 
 describe('ServiceOrdersService.transition — aprendizado de horas', () => {
   const withDef = { id: 'sl1', serviceName: 'Troca de embreagem', hoursActual: null, service: { definitionId: 'def1' } };

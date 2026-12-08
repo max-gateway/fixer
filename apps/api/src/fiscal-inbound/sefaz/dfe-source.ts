@@ -5,7 +5,7 @@ import type { DistResult } from '../parser/dist-response.parser.js';
 export const DFE_SOURCE = Symbol('DFE_SOURCE');
 
 export interface DistributeParams {
-  /** CNPJ de 14 posições da empresa (TenantFiscalSettings). */
+  /** CNPJ de 14 posições da empresa (titular escolhido, lido no control plane). */
   cnpj: string;
   ufCode?: number | null;
   /** Último NSU consumido; a SEFAZ devolve os documentos com NSU maior. */

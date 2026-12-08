@@ -1,21 +1,30 @@
+import { readFileSync } from 'node:fs';
+
 /**
- * Permissões que as rotas exigem (`@RequirePermission`). Fonte única: o provisionamento grava estas linhas em `Permission`
- * (referência compartilhada) e dá todas ao papel Admin de cada organização. Ao criar uma rota com permissão nova, acrescente-a aqui.
- * `group` só organiza a tela de papéis (Configurações → Acessos); `risk: 'high'` destaca permissões sensíveis.
+ * Permissões do Fixer. FONTE ÚNICA: o manifesto `control-plane.manifest.json` (namespace `fixer`), que o control plane registra e com o qual calcula o acesso
+ * de cada pessoa (spec control-plane-contas-e-acesso, F5.8). Aqui só se lê o manifesto e se acrescenta o que é de TELA: o grupo (prefixo da chave) e o
+ * destaque de risco. Rota nova com `@RequirePermission` → declare a permissão no manifesto (o teste de paridade aponta se faltar algo aqui).
  */
 export interface PermissionDef {
   key: string;
   label: string;
+  effect: 'read' | 'write';
   group: PermissionGroup;
   risk?: 'high';
 }
 
 export type PermissionGroup = 'fiscal' | 'invoices' | 'pricing' | 'payables' | 'learning' | 'access' | 'catalog' | 'workforce' | 'marketplace';
 
+/** Namespace do Fixer no control plane. */
+export const FIXER_NAMESPACE = 'fixer';
+
+/** Caminho do manifesto: a mesma profundidade em `src/auth` e em `dist/auth`. */
+export const MANIFEST_URL = new URL('../../control-plane.manifest.json', import.meta.url);
+
 /** Ordem e nome dos grupos na tela. */
 export const PERMISSION_GROUPS: readonly { key: PermissionGroup; label: string; description: string }[] = [
   { key: 'access', label: 'Acessos', description: 'Pessoas, papéis e convites da oficina' },
-  { key: 'fiscal', label: 'Fiscal', description: 'Certificado digital, CNPJ e automações da SEFAZ' },
+  { key: 'fiscal', label: 'Fiscal', description: 'Certificado digital, titular e automações da SEFAZ' },
   { key: 'invoices', label: 'Notas de compra', description: 'Notas recebidas dos fornecedores' },
   { key: 'pricing', label: 'Precificação', description: 'Preço de venda, regras e perfil tributário' },
   { key: 'payables', label: 'Contas a pagar', description: 'Parcelas, lançamentos e pagamentos' },
@@ -25,27 +34,31 @@ export const PERMISSION_GROUPS: readonly { key: PermissionGroup; label: string; 
   { key: 'workforce', label: 'Equipe', description: 'Cadastro de pessoas, vínculos e funções da oficina' },
 ];
 
-export const PERMISSIONS: readonly PermissionDef[] = [
-  { key: 'access.read', label: 'Ver pessoas, papéis e o histórico de acessos', group: 'access' },
-  { key: 'access.manage', label: 'Convidar pessoas, editar papéis e permissões', group: 'access', risk: 'high' },
-  { key: 'fiscal.manage', label: 'Configurar a importação fiscal (certificado, CNPJ, automações)', group: 'fiscal', risk: 'high' },
-  { key: 'fiscal.verify', label: 'Confirmar dados fiscais (contador)', group: 'fiscal' },
-  { key: 'invoices.read', label: 'Ver notas de compra', group: 'invoices' },
-  { key: 'invoices.reconcile', label: 'Conciliar e lançar notas de compra', group: 'invoices' },
-  { key: 'pricing.read', label: 'Ver a precificação das notas de compra', group: 'pricing' },
-  { key: 'pricing.write', label: 'Definir preços de venda, regras de preço e perfil tributário', group: 'pricing' },
-  { key: 'payables.read', label: 'Ver contas a pagar', group: 'payables' },
-  { key: 'payables.manage', label: 'Lançar, editar e cancelar contas a pagar', group: 'payables' },
-  { key: 'payables.pay', label: 'Registrar pagamento de contas a pagar', group: 'payables', risk: 'high' },
-  { key: 'learning.manage', label: 'Gerenciar o aprendizado de tempos', group: 'learning' },
-  { key: 'catalog.link', label: 'Vincular e desvincular peças do catálogo da plataforma', group: 'catalog' },
-  { key: 'marketplace.read', label: 'Ver as contas de marketplace', group: 'marketplace' },
-  { key: 'marketplace.manage', label: 'Conectar, pausar e desconectar contas de marketplace', group: 'marketplace', risk: 'high' },
-  { key: 'workforce.read', label: 'Ver a equipe (pessoas, vínculos e funções)', group: 'workforce' },
-  { key: 'workforce.manage', label: 'Cadastrar pessoas, admitir, mudar de função e desligar', group: 'workforce', risk: 'high' },
-];
+/** Permissões que a tela destaca como sensíveis. */
+const HIGH_RISK = new Set(['access.manage', 'fiscal.manage', 'payables.pay', 'marketplace.manage', 'workforce.manage']);
 
-export const ADMIN_ROLE = 'Admin';
+interface RawPermission {
+  key: string;
+  effect: 'read' | 'write';
+  description: string;
+  status?: string;
+}
 
-/** Permissão que administra os próprios acessos: a regra de "sempre sobra um administrador" gira em torno dela. */
+function load(): PermissionDef[] {
+  const raw = JSON.parse(readFileSync(MANIFEST_URL, 'utf8')) as { namespaces: Record<string, { permissions: RawPermission[] }> };
+  const ns = raw.namespaces[FIXER_NAMESPACE];
+  if (!ns) throw new Error(`control-plane.manifest.json sem o namespace "${FIXER_NAMESPACE}"`);
+  const groups = new Set(PERMISSION_GROUPS.map((g) => g.key));
+  return ns.permissions
+    .filter((p) => (p.status ?? 'active') === 'active')
+    .map((p) => {
+      const group = p.key.split('.')[0] as PermissionGroup;
+      if (!groups.has(group)) throw new Error(`permissão ${p.key} sem grupo de tela (acrescente o grupo em PERMISSION_GROUPS)`);
+      return { key: p.key, label: p.description, effect: p.effect, group, ...(HIGH_RISK.has(p.key) ? { risk: 'high' as const } : {}) };
+    });
+}
+
+export const PERMISSIONS: readonly PermissionDef[] = load();
+
+/** Permissão que administra os próprios acessos. */
 export const ACCESS_MANAGE = 'access.manage';

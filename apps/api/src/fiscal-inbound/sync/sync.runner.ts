@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { TenantContext } from '../../tenancy/tenant-context.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { FiscalPartyService } from '../../control-plane/fiscal-party.service.js';
 import { CredentialService } from '../credentials/credential.service.js';
 import type { CredentialMaterial } from '../credentials/credential.service.js';
 import { PfxError } from '../credentials/pfx.js';
@@ -30,6 +31,7 @@ export class SyncRunner {
 
   constructor(
     private readonly prisma: PrismaService,
+    private readonly party: FiscalPartyService,
     private readonly credentials: CredentialService,
     @Inject(DFE_SOURCE) private readonly source: DfeSource,
     private readonly manifest: ManifestService,
@@ -38,12 +40,18 @@ export class SyncRunner {
   async runOnce(now: Date = new Date(), random: () => number = Math.random): Promise<RunResult> {
     const [state, settings] = await Promise.all([
       this.prisma.fiscalSyncState.findUnique({ where: { orgId: TenantContext.require() } }),
-      this.prisma.tenantFiscalSettings.findUnique({ where: { orgId: TenantContext.require() }, select: { cnpj: true, ufCode: true } }),
+      this.prisma.tenantFiscalSettings.findUnique({ where: { orgId: TenantContext.require() }, select: { ufCode: true } }),
     ]);
     if (!state) return { outcome: 'IDLE', cStat: null }; // sem certificado cadastrado: nada a fazer
 
-    if (!settings?.cnpj) {
-      return this.fail(decideTransportFailure(state.consecutiveFailures, now, 'CNPJ da empresa não cadastrado'), null, now);
+    // A empresa é o titular escolhido, lido no control plane. Control plane fora do ar conta como falha de transporte (tenta de novo, com recuo).
+    let cnpj: string;
+    try {
+      const party = await this.party.current();
+      if (!party) return this.fail(decideTransportFailure(state.consecutiveFailures, now, 'Empresa da oficina não escolhida'), null, now);
+      cnpj = party.cnpj;
+    } catch (err) {
+      return this.fail(decideTransportFailure(state.consecutiveFailures, now, `Control plane indisponível: ${(err as Error).message}`), null, now);
     }
 
     let material: CredentialMaterial;
@@ -60,7 +68,7 @@ export class SyncRunner {
 
     let res: DistResult;
     try {
-      res = await this.source.distribute(material, { cnpj: settings.cnpj, ufCode: settings.ufCode, ultNsu: state.lastNsu });
+      res = await this.source.distribute(material, { cnpj, ufCode: settings?.ufCode ?? null, ultNsu: state.lastNsu });
     } catch (err) {
       if (err instanceof SefazTransportError || err instanceof SefazNotConfiguredError) {
         return this.fail(decideTransportFailure(state.consecutiveFailures, now, err.message), null, now);
@@ -88,7 +96,7 @@ export class SyncRunner {
       counters = await this.prisma.$transaction(async (tx) => {
         let batch: BatchCounters | undefined;
         if (res.cStat === 138 && !invalid138) {
-          batch = await processBatch(tx, res.documents, { tenantCnpj: settings.cnpj!, now });
+          batch = await processBatch(tx, res.documents, { tenantCnpj: cnpj, now });
         }
         // O NSU só anda para a frente, e só na mesma transação que gravou os documentos.
         const advance = res.ultNsu !== null && (res.cStat === 138 || res.cStat === 137) && !invalid138;
@@ -109,7 +117,7 @@ export class SyncRunner {
         (counters ? `; ${JSON.stringify(counters)}` : ''),
     );
     if (decision.outcome === 'MORE' || decision.outcome === 'IDLE') {
-      await this.manifestPending(material, settings.cnpj, now);
+      await this.manifestPending(material, cnpj, now);
     }
     return { outcome: decision.outcome, cStat: res.cStat, counters };
   }

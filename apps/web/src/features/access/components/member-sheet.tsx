@@ -1,6 +1,6 @@
 'use client';
 
-import { Check, Clock, KeyRound, Loader2, Mail, Power, PowerOff, ShieldAlert, UserMinus } from 'lucide-react';
+import { Check, Loader2, Power, PowerOff, RotateCcw, ShieldAlert } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { UserAvatar } from '@/components/nav/user-avatar';
 import {
@@ -18,33 +18,33 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
 import { useToast } from '@/components/ui/toaster';
 import { cn } from '@/lib/utils';
-import { useAccessActions, useAudit } from '../hooks';
-import { auditSentence, diff, effective, relative, roleStyle, sameSet } from '../model';
+import { useAccessActions } from '../hooks';
+import { ACCOUNT_ROLE_LABEL, diff, effective, roleStyle, sameSet } from '../model';
 import type { Catalog, Member, Role } from '../types';
 import { errorText, ManagerMark, SectionTitle, StatusPill } from './bits';
 
 type Props = { member: Member | null; roles: Role[]; catalog: Catalog; canManage: boolean; onClose: () => void };
 
-/** Gaveta da pessoa: papéis (com prévia do que ela passa a poder fazer), ações da conta e histórico dela. */
+/** Gaveta da pessoa: papéis no Fixer (com prévia do que ela passa a poder fazer) e ações na conta. */
 export function MemberSheet({ member, roles, catalog, canManage, onClose }: Props) {
   return (
     <Sheet open={!!member} onOpenChange={(o) => !o && onClose()}>
-      <SheetContent className="sm:max-w-[34rem]">{member && <Body key={member.sub + member.roleIds.join()} member={member} roles={roles} catalog={catalog} canManage={canManage} onClose={onClose} />}</SheetContent>
+      <SheetContent className="sm:max-w-[34rem]">{member && <Body key={member.userId + member.rolesSource + member.roleIds.join()} member={member} roles={roles} catalog={catalog} canManage={canManage} onClose={onClose} />}</SheetContent>
     </Sheet>
   );
 }
 
-function Body({ member, roles, catalog, canManage, onClose }: Props & { member: Member }) {
+function Body({ member, roles, catalog, canManage }: Props & { member: Member }) {
   const { toast } = useToast();
   const actions = useAccessActions();
   const [draft, setDraft] = useState<string[]>(member.roleIds);
-  const [confirm, setConfirm] = useState<'remove' | 'deactivate' | null>(null);
+  const [confirm, setConfirm] = useState<'deactivate' | 'reset' | null>(null);
   const dirty = !sameSet(draft, member.roleIds);
   const change = diff(member.roleIds, draft);
   const before = useMemo(() => effective(member.roleIds, roles), [member.roleIds, roles]);
   const after = useMemo(() => effective(draft, roles), [draft, roles]);
-  const editable = canManage && member.status !== 'blocked';
   const inactive = member.status === 'inactive';
+  const editable = canManage && !inactive;
 
   const toggle = (id: string) => setDraft((d) => (d.includes(id) ? d.filter((x) => x !== id) : [...d, id]));
 
@@ -61,12 +61,12 @@ function Body({ member, roles, catalog, canManage, onClose }: Props & { member: 
 
   const save = () =>
     run(
-      () => actions.setRoles.mutateAsync({ sub: member.sub, roleIds: draft }),
+      () => actions.setRoles.mutateAsync({ userId: member.userId, roleIds: draft }),
       member.status === 'unlinked' ? `${member.name} agora tem acesso` : 'Papéis atualizados',
       [change.added.length && `+${change.added.length} papel(is)`, change.removed.length && `−${change.removed.length} papel(is)`].filter(Boolean).join(' · ') || undefined,
     );
 
-  const lastSeen = member.lastSeenAt ? `Último acesso ${relative(member.lastSeenAt)}` : member.status === 'unlinked' ? 'Ainda sem acesso ao Fixer' : 'Nunca entrou';
+  const accountRole = ACCOUNT_ROLE_LABEL[member.accountRole] ?? member.accountRole;
 
   return (
     <>
@@ -83,9 +83,8 @@ function Body({ member, roles, catalog, canManage, onClose }: Props & { member: 
         </div>
         <div className="relative mt-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <StatusPill status={member.status} />
-          <span className="inline-flex items-center gap-1">
-            <Clock aria-hidden className="size-3.5" /> {lastSeen}
-          </span>
+          <span title="Papel na conta: define o acesso padrão ao Fixer">{accountRole} na conta</span>
+          <span>· {member.rolesSource === 'explicit' ? 'papéis atribuídos no Fixer' : 'segue o padrão do papel da conta'}</span>
           {member.isSelf && <span className="rounded bg-muted px-1.5 py-px font-semibold">você</span>}
         </div>
       </div>
@@ -94,16 +93,17 @@ function Body({ member, roles, catalog, canManage, onClose }: Props & { member: 
         {member.isSelf && canManage && (
           <p className="flex items-start gap-2 rounded-lg bg-amber-50 p-3 text-xs text-amber-950 ring-1 ring-amber-600/15">
             <ShieldAlert aria-hidden className="mt-px size-4 shrink-0" />
-            Este é você. O sistema não deixa você tirar o seu próprio acesso a esta tela; peça a outro administrador.
+            Este é você. Se tirar de si o acesso a esta tela, só outro administrador consegue devolver.
           </p>
         )}
 
         <section className="space-y-2.5">
           <SectionTitle aside={<span className="text-xs text-muted-foreground tabular">{draft.length} selecionado(s)</span>}>Papéis</SectionTitle>
           <ul className="space-y-1.5">
-            {roles.map((r) => {
+            {/* Papel descontinuado não se atribui de novo: só aparece para quem ainda o tem. */}
+            {roles.filter((r) => !r.deprecated || member.roleIds.includes(r.id)).map((r) => {
               const on = draft.includes(r.id);
-              const id = `role-${member.sub}-${r.id}`;
+              const id = `role-${member.userId}-${r.id}`;
               return (
                 <li key={r.id}>
                   <label
@@ -135,27 +135,17 @@ function Body({ member, roles, catalog, canManage, onClose }: Props & { member: 
           <PermissionPreview catalog={catalog} before={before} after={after} />
         </section>
 
-        {editable && member.userId && (
+        {canManage && (
           <section className="space-y-2">
             <SectionTitle>Conta</SectionTitle>
             <div className="grid gap-2 sm:grid-cols-2">
-              <Button
-                variant="outline"
-                className="justify-start"
-                disabled={actions.setupEmail.isPending || inactive}
-                onClick={() =>
-                  run(
-                    () => actions.setupEmail.mutateAsync(member.sub),
-                    member.lastSeenAt ? 'E-mail de redefinição de senha enviado' : 'Convite reenviado',
-                    member.email,
-                  )
-                }
-              >
-                {actions.setupEmail.isPending ? <Loader2 className="animate-spin" /> : member.lastSeenAt ? <KeyRound /> : <Mail />}
-                {member.lastSeenAt ? 'Redefinir senha' : 'Reenviar convite'}
-              </Button>
+              {member.rolesSource === 'explicit' && !inactive && (
+                <Button variant="outline" className="justify-start" disabled={actions.resetRoles.isPending} onClick={() => setConfirm('reset')}>
+                  {actions.resetRoles.isPending ? <Loader2 className="animate-spin" /> : <RotateCcw />} Voltar ao padrão
+                </Button>
+              )}
               {inactive ? (
-                <Button variant="outline" className="justify-start" disabled={actions.reactivate.isPending} onClick={() => run(() => actions.reactivate.mutateAsync(member.sub), `${member.name} foi reativado`)}>
+                <Button variant="outline" className="justify-start" disabled={actions.reactivate.isPending} onClick={() => run(() => actions.reactivate.mutateAsync(member.userId), `${member.name} foi reativado`)}>
                   <Power /> Reativar
                 </Button>
               ) : (
@@ -164,15 +154,8 @@ function Body({ member, roles, catalog, canManage, onClose }: Props & { member: 
                 </Button>
               )}
             </div>
-            {!member.isSelf && (
-              <button type="button" onClick={() => setConfirm('remove')} className="inline-flex items-center gap-1.5 rounded-md px-1 py-1 text-sm font-medium text-destructive hover:underline">
-                <UserMinus aria-hidden className="size-4" /> Remover da oficina
-              </button>
-            )}
           </section>
         )}
-
-        <PersonHistory sub={member.sub} catalog={catalog} />
       </div>
 
       {editable && (
@@ -198,26 +181,24 @@ function Body({ member, roles, catalog, canManage, onClose }: Props & { member: 
       <AlertDialog open={confirm !== null} onOpenChange={(o) => !o && setConfirm(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{confirm === 'remove' ? `Remover ${member.name} da oficina?` : `Desativar ${member.name}?`}</AlertDialogTitle>
+            <AlertDialogTitle>{confirm === 'reset' ? `Voltar ${member.name} ao padrão?` : `Desativar ${member.name}?`}</AlertDialogTitle>
             <AlertDialogDescription>
-              {confirm === 'remove'
-                ? 'A pessoa perde todos os papéis e sai da organização no login. Para voltar, será preciso convidar de novo.'
-                : 'A pessoa não consegue mais entrar nesta oficina, mas mantém os papéis. Você pode reativar quando quiser.'}
+              {confirm === 'reset'
+                ? `Os papéis atribuídos no Fixer saem e passa a valer o padrão do papel na conta (${accountRole}).`
+                : 'A pessoa sai da conta e não entra mais nesta oficina. Você pode reativar quando quiser.'}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancelar</AlertDialogCancel>
             <AlertDialogAction
-              className="bg-destructive text-white hover:bg-destructive/90"
-              onClick={async () => {
-                const ok =
-                  confirm === 'remove'
-                    ? await run(() => actions.remove.mutateAsync(member.sub), `${member.name} foi removido da oficina`)
-                    : await run(() => actions.deactivate.mutateAsync(member.sub), `${member.name} foi desativado`);
-                if (ok && confirm === 'remove') onClose();
-              }}
+              className={cn(confirm === 'deactivate' && 'bg-destructive text-white hover:bg-destructive/90')}
+              onClick={() =>
+                confirm === 'reset'
+                  ? run(() => actions.resetRoles.mutateAsync(member.userId), `${member.name} voltou ao padrão`)
+                  : run(() => actions.deactivate.mutateAsync(member.userId), `${member.name} foi desativado`)
+              }
             >
-              {confirm === 'remove' ? 'Remover' : 'Desativar'}
+              {confirm === 'reset' ? 'Voltar ao padrão' : 'Desativar'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -261,33 +242,5 @@ function PermissionPreview({ catalog, before, after }: { catalog: Catalog; befor
         </div>
       ))}
     </div>
-  );
-}
-
-function PersonHistory({ sub, catalog }: { sub: string; catalog: Catalog }) {
-  const audit = useAudit(sub);
-  const items = audit.data?.pages.flatMap((p) => p.items).slice(0, 6) ?? [];
-  if (audit.isLoading || items.length === 0) return null;
-  return (
-    <section className="space-y-2">
-      <SectionTitle>Histórico</SectionTitle>
-      <ol className="space-y-2 border-l pl-4">
-        {items.map((it) => {
-          const s = auditSentence(it, catalog);
-          return (
-            <li key={it.id} className="relative text-sm">
-              <span aria-hidden className="absolute top-1.5 -left-[21px] size-2 rounded-full bg-border ring-2 ring-background" />
-              <p>{s.title}</p>
-              <p className="text-xs text-muted-foreground">
-                <time dateTime={it.at} title={new Date(it.at).toLocaleString('pt-BR')}>
-                  {relative(it.at)}
-                </time>
-                {s.detail && ` · ${s.detail}`}
-              </p>
-            </li>
-          );
-        })}
-      </ol>
-    </section>
   );
 }

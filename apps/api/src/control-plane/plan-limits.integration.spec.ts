@@ -29,18 +29,25 @@ describe.skipIf(!URL)('Limites do plano (Postgres, RLS)', () => {
   let sys: PrismaClient;
   let release: () => Promise<void>;
   const inOrg = <T>(org: string, fn: () => Promise<T>) => TenantContext.run(org, fn);
-  const cfg = { licenseRequired: false } as ControlPlaneConfig;
   const build = () => {
-    const license = new LicenseService(db as never, {} as never, cfg);
+    const license = new LicenseService(db as never, {} as never);
     return { license, limits: new PlanLimits(db as never, license) };
   };
-  const setLicense = (org: string, entitlements: object | null, mode = 'full') =>
+  /** Licença completa do Fixer (como o control plane entrega), com `over` por cima. */
+  const FULL = { 'fixer.users': null, 'fixer.service_orders_per_month': null, 'fixer.fiscal': true };
+  const setLicense = (org: string, over: Record<string, unknown> | null, mode = 'full') =>
     inOrg(org, async () => {
       await db.orgLicense.deleteMany();
-      if (entitlements) await db.orgLicense.create({ data: { status: 'active', mode, version: 1, entitlements } });
+      if (over) await db.orgLicense.create({ data: { mode, version: 1, entitlements: { ...FULL, ...over } } });
     });
-  const user = (org: string, kc: string, active = true) =>
-    inOrg(org, () => db.user.create({ data: { keycloakId: kc, email: `${kc}@x.test`, name: kc, active } }));
+  let n = 0;
+  /** Pessoa da conta, como o control plane a projeta (acesso calculado). */
+  const member = (org: string, kc: string, permissions: string[] = ['invoices.read'], status = 'active') =>
+    inOrg(org, () =>
+      db.orgMembership.create({
+        data: { keycloakId: kc, userId: `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`, email: `${kc}@x.test`, accountRole: 'member', status, access: [{ namespace: 'fixer', grants: [{ stores: '*', permissions }] }] },
+      }),
+    );
   const order = async (org: string, tag: string, createdAt: Date = new Date()) =>
     inOrg(org, async () => {
       const u = await db.user.upsert({ where: { orgId_keycloakId: { orgId: org, keycloakId: 'orderer' } }, create: { keycloakId: 'orderer', email: 'o@x.test', name: 'o' }, update: {} });
@@ -57,6 +64,7 @@ describe.skipIf(!URL)('Limites do plano (Postgres, RLS)', () => {
         await db.vehicle.deleteMany();
         await db.customer.deleteMany();
         await db.user.deleteMany();
+        await db.orgMembership.deleteMany();
         await db.orgLicense.deleteMany();
       });
     }
@@ -77,63 +85,62 @@ describe.skipIf(!URL)('Limites do plano (Postgres, RLS)', () => {
   }, 60_000);
   beforeEach(wipe);
 
-  describe('usuários', () => {
-    it('barra o usuário NOVO acima do limite, mas quem já existe sempre entra', async () => {
+  describe('pessoas (fixer.users)', () => {
+    it('conta quem tem permissão do Fixer e barra mais uma acima do limite', async () => {
       const { limits } = build();
-      await setLicense(A, { users: { kind: 'limit', value: 2 } });
-      await user(A, 'u1');
-      await user(A, 'u2');
-      const err = await inOrg(A, () => limits.assertUserSlot('u3')).catch((e) => e);
+      await setLicense(A, { 'fixer.users': 2 });
+      await member(A, 'u1');
+      await member(A, 'u2');
+      await member(A, 'sem-fixer', []); // está na conta, mas sem acesso ao Fixer: não ocupa assento
+      await member(A, 'saiu', ['invoices.read'], 'disabled');
+      const err = await inOrg(A, () => limits.assertActiveUserSlot()).catch((e) => e);
       expect(err.getStatus()).toBe(402);
-      expect(err.getResponse()).toMatchObject({ error: 'plan_limit_reached', limit: 'users', max: 2, used: 2 });
-      await expect(inOrg(A, () => limits.assertUserSlot('u1'))).resolves.toBeUndefined();
+      expect(err.getResponse()).toMatchObject({ error: 'plan_limit_reached', limit: 'fixer.users', max: 2, used: 2 });
+      expect(await inOrg(A, () => limits.userSeats())).toEqual({ max: 2, used: 2 });
     });
 
-    it('usuário desativado libera a vaga', async () => {
-      const { limits } = build();
-      await setLicense(A, { users: { kind: 'limit', value: 1 } });
-      await user(A, 'ex', false);
-      await expect(inOrg(A, () => limits.assertUserSlot('novo'))).resolves.toBeUndefined();
+    it('cota null (sem limite) não barra', async () => {
+      await setLicense(A, {});
+      await member(A, 'x');
+      await expect(inOrg(A, () => build().limits.assertActiveUserSlot())).resolves.toBeUndefined();
     });
 
-    it('-1, chave ausente e instalação sem licença não limitam', async () => {
-      for (const ent of [{ users: { kind: 'limit', value: -1 } }, { fiscal: { kind: 'flag', value: true } }, null]) {
-        await setLicense(A, ent);
-        await user(A, `x${Math.random()}`);
-        await user(A, `y${Math.random()}`);
-        await expect(inOrg(A, () => build().limits.assertUserSlot('qualquer'))).resolves.toBeUndefined();
-        await inOrg(A, () => db.user.deleteMany());
-      }
+    it('licença sem a cota é erro de contrato: 503, nunca liberação', async () => {
+      await inOrg(A, () => db.orgLicense.create({ data: { mode: 'full', version: 1, entitlements: { 'fixer.fiscal': true } } }));
+      const err = await inOrg(A, () => build().limits.assertActiveUserSlot()).catch((e) => e);
+      expect(err.getStatus()).toBe(503);
+      expect(err.getResponse()).toMatchObject({ error: 'licence_contract', key: 'fixer.users' });
     });
 
     it('o limite de uma organização não afeta a outra', async () => {
       const { limits } = build();
-      await setLicense(A, { users: { kind: 'limit', value: 1 } });
-      await user(A, 'a1');
-      await user(B, 'b1');
-      await user(B, 'b2');
-      await expect(inOrg(A, () => limits.assertUserSlot('a2'))).rejects.toMatchObject({ status: 402 });
-      await expect(inOrg(B, () => limits.assertUserSlot('b3'))).resolves.toBeUndefined();
+      await setLicense(A, { 'fixer.users': 1 });
+      await setLicense(B, { 'fixer.users': 5 });
+      await member(A, 'a1');
+      await member(B, 'b1');
+      await member(B, 'b2');
+      await expect(inOrg(A, () => limits.assertActiveUserSlot())).rejects.toMatchObject({ status: 402 });
+      await expect(inOrg(B, () => limits.assertActiveUserSlot())).resolves.toBeUndefined();
     });
   });
 
   describe('ordens por mês', () => {
     it('conta só as do mês corrente e barra a que passa do limite', async () => {
       const { limits } = build();
-      await setLicense(A, { service_orders_per_month: { kind: 'metered', value: 2 } });
+      await setLicense(A, { 'fixer.service_orders_per_month': 2 });
       await order(A, 'MES-OLD', new Date(Date.now() - 40 * 86_400_000)); // mês passado: não conta
       await order(A, 'MES-1');
       await expect(inOrg(A, () => limits.assertOrderSlot())).resolves.toBeUndefined();
       await order(A, 'MES-2');
       const err = await inOrg(A, () => limits.assertOrderSlot()).catch((e) => e);
       expect(err.getStatus()).toBe(402);
-      expect(err.getResponse()).toMatchObject({ error: 'plan_limit_reached', limit: 'service_orders_per_month', max: 2, used: 2 });
+      expect(err.getResponse()).toMatchObject({ error: 'plan_limit_reached', limit: 'fixer.service_orders_per_month', max: 2, used: 2 });
     });
 
     it('a contagem é por organização', async () => {
       const { limits } = build();
-      await setLicense(A, { service_orders_per_month: { kind: 'metered', value: 1 } });
-      await setLicense(B, { service_orders_per_month: { kind: 'metered', value: 1 } });
+      await setLicense(A, { 'fixer.service_orders_per_month': 1 });
+      await setLicense(B, { 'fixer.service_orders_per_month': 1 });
       await order(A, 'PA1');
       await expect(inOrg(A, () => limits.assertOrderSlot())).rejects.toMatchObject({ status: 402 });
       await expect(inOrg(B, () => limits.assertOrderSlot())).resolves.toBeUndefined();
@@ -141,13 +148,14 @@ describe.skipIf(!URL)('Limites do plano (Postgres, RLS)', () => {
   });
 
   describe('funcionalidades', () => {
-    it('só bloqueia o que o plano desliga explicitamente', async () => {
+    it('flag falsa responde 402; verdadeira passa; chave ausente ou de outro tipo é erro de contrato (503)', async () => {
       const { limits } = build();
-      await setLicense(A, { fiscal: { kind: 'flag', value: false } });
-      await expect(inOrg(A, () => limits.assertFeature('fiscal'))).rejects.toMatchObject({ status: 402 });
-      await expect(inOrg(A, () => limits.assertFeature('outra'))).resolves.toBeUndefined();
-      await setLicense(B, { fiscal: { kind: 'flag', value: true } });
-      await expect(inOrg(B, () => limits.assertFeature('fiscal'))).resolves.toBeUndefined();
+      await setLicense(A, { 'fixer.fiscal': false });
+      await expect(inOrg(A, () => limits.assertFeature('fixer.fiscal'))).rejects.toMatchObject({ status: 402 });
+      await expect(inOrg(A, () => limits.assertFeature('fixer.outra'))).rejects.toMatchObject({ status: 503 });
+      await expect(inOrg(A, () => limits.assertFeature('fixer.users'))).rejects.toMatchObject({ status: 503 }); // cota não é flag
+      await setLicense(B, {});
+      await expect(inOrg(B, () => limits.assertFeature('fixer.fiscal'))).resolves.toBeUndefined();
     });
   });
 
@@ -158,9 +166,9 @@ describe.skipIf(!URL)('Limites do plano (Postgres, RLS)', () => {
     };
 
     it('informa o consumo de cada organização COM licença, e só quando muda', async () => {
-      await setLicense(A, { users: { kind: 'limit', value: 9 } });
-      await user(A, 'r1');
-      await user(A, 'r2');
+      await setLicense(A, { 'fixer.users': 9 });
+      await member(A, 'r1');
+      await member(A, 'r2');
       await order(A, 'RU1');
       const reportUsage = vi.fn(async (_org: string, _metric: string, _quantity: number) => true);
       const reporter = reporterWith({ reportUsage });
@@ -168,7 +176,7 @@ describe.skipIf(!URL)('Limites do plano (Postgres, RLS)', () => {
       const mine = () => reportUsage.mock.calls.filter(([org]) => org === A || org === B);
       await reporter.runOnce();
       expect(mine()).toHaveLength(2);
-      expect(reportUsage).toHaveBeenCalledWith(A, 'users', 3); // r1, r2 e o "orderer" criado pela ordem
+      expect(reportUsage).toHaveBeenCalledWith(A, 'users', 2); // r1 e r2 (quem tem acesso ao Fixer; o "orderer" é só registro de domínio)
       expect(reportUsage).toHaveBeenCalledWith(A, 'service_orders_per_month', 1);
       expect(mine().every(([org]) => org === A)).toBe(true); // B não tem licença: nada é informado
 
@@ -181,8 +189,8 @@ describe.skipIf(!URL)('Limites do plano (Postgres, RLS)', () => {
     });
 
     it('a falha de uma organização não impede as outras e é tentada de novo depois', async () => {
-      await setLicense(A, { users: { kind: 'limit', value: 9 } });
-      await setLicense(B, { users: { kind: 'limit', value: 9 } });
+      await setLicense(A, { 'fixer.users': 9 });
+      await setLicense(B, { 'fixer.users': 9 });
       let failA = true;
       const reportUsage = vi.fn(async (org: string, _metric: string, _quantity: number) => {
         if (org === A && failA) throw new Error('control plane fora do ar');

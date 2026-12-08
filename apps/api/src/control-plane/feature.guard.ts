@@ -5,7 +5,7 @@ import { PlanLimits } from './plan-limits.service.js';
 
 export const REQUIRED_FEATURE = 'requiredFeature';
 
-/** Exige que o plano da organização inclua a funcionalidade (`@RequireFeature('fiscal')`). Chave ausente no plano = liberada. */
+/** Exige a flag da licença (`@RequireFeature(ENTITLEMENT.fiscal)`). Chave ausente é erro de contrato (falha fechado), nunca liberação. */
 export const RequireFeature = (key: string) => SetMetadata(REQUIRED_FEATURE, key);
 
 @Injectable()

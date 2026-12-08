@@ -1,0 +1,174 @@
+{
+  "namespaces": {
+    "fixer": {
+      "owner": {
+        "kind": "product",
+        "name": "fixer"
+      },
+      "description": "Gestão da oficina: OS, notas de compra, precificação, contas a pagar, equipe e acessos",
+      "capabilities": [
+        {
+          "key": "fixer.users",
+          "kind": "limit",
+          "unit": "pessoas",
+          "default": null,
+          "description": "Pessoas com acesso à oficina (assentos)"
+        },
+        {
+          "key": "fixer.service_orders_per_month",
+          "kind": "limit",
+          "unit": "OS/mês",
+          "default": null,
+          "description": "Ordens de serviço abertas por mês"
+        },
+        {
+          "key": "fixer.fiscal",
+          "kind": "flag",
+          "default": true,
+          "description": "Módulo fiscal: notas de compra, precificação, custos e contas a pagar"
+        }
+      ],
+      "permissions": [
+        {
+          "key": "access.read",
+          "effect": "read",
+          "audience": "customer",
+          "description": "Ver pessoas, papéis e o histórico de acessos"
+        },
+        {
+          "key": "access.manage",
+          "effect": "write",
+          "audience": "customer",
+          "description": "Convidar pessoas, editar papéis e permissões"
+        },
+        {
+          "key": "fiscal.manage",
+          "effect": "write",
+          "audience": "customer",
+          "description": "Configurar a importação fiscal (certificado, CNPJ, automações)"
+        },
+        {
+          "key": "fiscal.verify",
+          "effect": "write",
+          "audience": "customer",
+          "description": "Confirmar dados fiscais (contador)"
+        },
+        {
+          "key": "invoices.read",
+          "effect": "read",
+          "audience": "customer",
+          "description": "Ver notas de compra"
+        },
+        {
+          "key": "invoices.reconcile",
+          "effect": "write",
+          "audience": "customer",
+          "description": "Conciliar e lançar notas de compra"
+        },
+        {
+          "key": "pricing.read",
+          "effect": "read",
+          "audience": "customer",
+          "description": "Ver a precificação das notas de compra"
+        },
+        {
+          "key": "pricing.write",
+          "effect": "write",
+          "audience": "customer",
+          "description": "Definir preços de venda, regras de preço e perfil tributário"
+        },
+        {
+          "key": "payables.read",
+          "effect": "read",
+          "audience": "customer",
+          "description": "Ver contas a pagar"
+        },
+        {
+          "key": "payables.manage",
+          "effect": "write",
+          "audience": "customer",
+          "description": "Lançar, editar e cancelar contas a pagar"
+        },
+        {
+          "key": "payables.pay",
+          "effect": "write",
+          "audience": "customer",
+          "description": "Registrar pagamento de contas a pagar"
+        },
+        {
+          "key": "learning.manage",
+          "effect": "write",
+          "audience": "customer",
+          "description": "Gerenciar o aprendizado de tempos"
+        },
+        {
+          "key": "catalog.link",
+          "effect": "write",
+          "audience": "customer",
+          "description": "Vincular e desvincular peças do catálogo da plataforma"
+        },
+        {
+          "key": "marketplace.read",
+          "effect": "read",
+          "audience": "customer",
+          "description": "Ver as contas de marketplace"
+        },
+        {
+          "key": "marketplace.manage",
+          "effect": "write",
+          "audience": "customer",
+          "description": "Conectar, pausar e desconectar contas de marketplace"
+        },
+        {
+          "key": "workforce.read",
+          "effect": "read",
+          "audience": "customer",
+          "description": "Ver a equipe (pessoas, vínculos e funções)"
+        },
+        {
+          "key": "workforce.manage",
+          "effect": "write",
+          "audience": "customer",
+          "description": "Cadastrar pessoas, admitir, mudar de função e desligar"
+        }
+      ],
+      "roles": [
+        {
+          "key": "fixer_admin",
+          "name": "Administrador",
+          "description": "Tudo na oficina, inclusive pessoas e papéis",
+          "audience": "customer",
+          "permissions": [
+            "access.read",
+            "access.manage",
+            "fiscal.manage",
+            "fiscal.verify",
+            "invoices.read",
+            "invoices.reconcile",
+            "pricing.read",
+            "pricing.write",
+            "payables.read",
+            "payables.manage",
+            "payables.pay",
+            "learning.manage",
+            "catalog.link",
+            "marketplace.read",
+            "marketplace.manage",
+            "workforce.read",
+            "workforce.manage"
+          ]
+        }
+      ],
+      "roleDefaults": {
+        "owner": [
+          "fixer_admin"
+        ],
+        "admin": [
+          "fixer_admin"
+        ],
+        "member": [],
+        "billing": []
+      }
+    }
+  }
+}
