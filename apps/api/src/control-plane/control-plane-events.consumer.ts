@@ -5,17 +5,11 @@ import { FixerDirectoryStore } from '../tenancy/fixer-directory.store.js';
 import { TenantContext } from '../tenancy/tenant-context.js';
 import { ControlPlaneConfig } from './control-plane.config.js';
 import { FiscalPartyService } from './fiscal-party.service.js';
+import { Envelope, type ControlPlaneEvent } from './control-plane-envelope.js';
+
+export type { ControlPlaneEvent };
 import { LicenseService } from './license.service.js';
 
-/** Envelope publicado pelo control plane (`mg.control-plane`, routing key `<evento>.v1`). `tenantId` é a organização. */
-const Envelope = z.object({
-  id: z.union([z.string(), z.number()]).transform(String),
-  type: z.string().min(1),
-  tenantId: z.string().uuid(),
-  correlationId: z.string().optional(),
-  data: z.record(z.unknown()).default({}),
-});
-export type ControlPlaneEvent = z.infer<typeof Envelope>;
 
 const BINDINGS = ['subscription.*.v1', 'entitlements.changed.v1', 'identity.member_access.v1', 'organization.parties.changed.v1'];
 
@@ -135,17 +129,17 @@ export class ControlPlaneEventsConsumer implements OnModuleInit, OnApplicationSh
     if (type === 'identity.member_access') {
       // Contrato fora do schema lança: reprocessa e vai para a DLQ (nunca grava acesso adivinhado).
       const d = MemberAccessData.parse(event.data);
-      if (d.status === 'disabled') await this.directory.removeMember(event.tenantId, d.keycloakSub, d.version);
-      else await this.directory.applyAccess({ orgId: event.tenantId, keycloakSub: d.keycloakSub, userId: d.userId, email: null, accountRole: d.accountRole, access: d.access, version: d.version });
+      if (d.status === 'disabled') await this.directory.removeMember(event.tenantid, d.keycloakSub, d.version);
+      else await this.directory.applyAccess({ orgId: event.tenantid, keycloakSub: d.keycloakSub, userId: d.userId, email: null, accountRole: d.accountRole, access: d.access, version: d.version });
       return 'member';
     }
     if (type === 'organization.parties.changed') {
-      this.parties.invalidate(event.tenantId);
+      this.parties.invalidate(event.tenantid);
       return 'parties';
     }
     if (event.data.product !== this.cfg.product) return 'ignored';
     if (type.startsWith('subscription.') || type === 'entitlements.changed') {
-      await TenantContext.run(event.tenantId, () => this.license.refresh());
+      await TenantContext.run(event.tenantid, () => this.license.refresh());
       return 'refreshed';
     }
     return 'ignored';

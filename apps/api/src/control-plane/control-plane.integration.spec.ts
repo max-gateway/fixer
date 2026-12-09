@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { PrismaClient } from '@fixer/db';
 import type { EntitlementSnapshot } from '@max-gateway/tenancy';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -38,7 +39,7 @@ describe.skipIf(!URL)('Integração com o control plane (Postgres, RLS)', () => 
     const parties = { invalidate: vi.fn() };
     return { license, store, directory, parties, consumer: new ControlPlaneEventsConsumer(cfg, license, store, parties as never) };
   };
-  const evt = (org: string, type: string, data: Record<string, unknown> = {}, id = String(Math.random())): ControlPlaneEvent => ({ id, type, tenantId: org, data });
+  const evt = (org: string, type: string, data: Record<string, unknown> = {}, id = randomUUID()): ControlPlaneEvent => ({ specversion: '1.0', id, source: 'control-plane/api', type, tenantid: org, data });
   const access = (org: string, sub: string, version: number, over: Record<string, unknown> = {}) =>
     evt(org, 'identity.member_access.v1', {
       userId: U1, keycloakSub: sub, version, status: 'active', accountRole: 'member',
