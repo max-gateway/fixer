@@ -129,12 +129,12 @@ export class ControlPlaneEventsConsumer implements OnModuleInit, OnApplicationSh
     if (type === 'identity.member_access') {
       // Contrato fora do schema lança: reprocessa e vai para a DLQ (nunca grava acesso adivinhado).
       const d = MemberAccessData.parse(event.data);
-      if (d.status === 'disabled') await this.directory.removeMember(event.tenantId, d.keycloakSub, d.version);
-      else await this.directory.applyAccess({ orgId: event.tenantId, keycloakSub: d.keycloakSub, userId: d.userId, email: null, accountRole: d.accountRole, access: d.access, version: d.version });
+      if (d.status === 'disabled') await this.directory.removeMember(event.tenantid, d.keycloakSub, d.version);
+      else await this.directory.applyAccess({ orgId: event.tenantid, keycloakSub: d.keycloakSub, userId: d.userId, email: null, accountRole: d.accountRole, access: d.access, version: d.version });
       return 'member';
     }
     if (type === 'organization.parties.changed') {
-      this.parties.invalidate(event.tenantId);
+      this.parties.invalidate(event.tenantid);
       return 'parties';
     }
     if (event.data.product !== this.cfg.product) return 'ignored';
