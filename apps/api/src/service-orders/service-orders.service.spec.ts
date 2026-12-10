@@ -4,7 +4,7 @@ import { Prisma } from '@fixer/db';
 import { ServiceOrdersService } from './service-orders.service.js';
 import { CreateServiceOrderSchema } from './schema.js';
 
-const user = { id: 'u1', keycloakId: 'k', name: 'Ana', email: 'a@x.com' };
+const user = { id: 'u1', keycloakId: 'k', name: 'Ana', email: 'a@x.com', permissions: [] };
 
 function setup(order: { status: string; partLines: unknown[] } | null, stockUpdateCount = 1) {
   const tx = {

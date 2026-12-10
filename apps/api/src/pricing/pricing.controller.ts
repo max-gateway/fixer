@@ -3,11 +3,12 @@ import { CurrentUser, type AuthUser } from '../auth/auth.decorators.js';
 import { RequirePermission } from '../auth/permissions.js';
 import { parse } from '../common/parse.js';
 import { RequireFeature } from '../control-plane/feature.guard.js';
+import { ENTITLEMENT } from '../control-plane/plan-limits.service.js';
 import { InvoicesService } from '../fiscal-inbound/invoices.service.js';
 import { BulkSchema, DraftSchema, PricingModeSchema, PricingService, ReviewSchema, RuleSchema, ScopedRuleSchema, TaxFlagsSchema, TaxProfileSchema } from './pricing.service.js';
 
 /** Precificação a partir da nota de compra (docs/specs/pricing.md §6.1). */
-@RequireFeature('fiscal')
+@RequireFeature(ENTITLEMENT.fiscal)
 @Controller()
 export class PricingController {
   constructor(

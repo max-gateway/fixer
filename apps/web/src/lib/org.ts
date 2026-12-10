@@ -41,7 +41,7 @@ export interface ActiveOrg {
 }
 
 export function pickActiveOrg(orgs: string[], saved?: string | null): ActiveOrg {
-  if (orgs.length === 0) return { active: null, needsChoice: false }; // token sem organizações: instalação legada
+  if (orgs.length === 0) return { active: null, needsChoice: false }; // nada a enviar (sem acesso: quem decide a tela é o `noAccess` do servidor)
   if (orgs.length === 1) return { active: orgs[0]!, needsChoice: false };
   const wanted = saved?.toLowerCase();
   if (wanted && orgs.includes(wanted)) return { active: wanted, needsChoice: false };

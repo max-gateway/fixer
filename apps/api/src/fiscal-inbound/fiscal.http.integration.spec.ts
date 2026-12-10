@@ -1,34 +1,40 @@
 import { tenantClient } from '../../test/db.js';
 import { randomBytes } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
-import type { CanActivate, ExecutionContext, INestApplication } from '@nestjs/common';
+import { Global, Module, type CanActivate, type ExecutionContext, type INestApplication } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@fixer/db';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { acquireDbLock } from '../../test/fiscal/db-lock.js';
+import { startFakeControlPlane } from '../../test/fiscal/fake-control-plane.js';
+import { TEST_ORG } from '../../test/setup.js';
 import { makePfx } from '../../test/fiscal/make-pfx.js';
 import { makeProcNfe } from '../../test/fiscal/nfe-xml.js';
 import { PermissionGuard } from '../auth/permission.guard.js';
+import { ControlPlaneConfig } from '../control-plane/control-plane.config.js';
+import { FiscalPartyService } from '../control-plane/fiscal-party.service.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
 import { FiscalInboundModule } from './fiscal-inbound.module.js';
 
 /**
  * HTTP de ponta a ponta (rotas, guards, validação zod, serialização JSON) contra Postgres REAL, com o
  * mesmo caminho que o navegador usa pelo proxy do web. O login é substituído por um guard de teste que
- * injeta o usuário; o `PermissionGuard` é o de verdade.
+ * injeta o usuário; o `PermissionGuard` é o de verdade. Os titulares vêm de um control plane falso em HTTP, pelo `FiscalPartyService` de verdade.
  * Só roda com FISCAL_TEST_DATABASE_URL e recusa rodar se já houver credencial fiscal no banco.
  */
 const URL = process.env.FISCAL_TEST_DATABASE_URL;
 const USER = 'itest-http-user';
-const ROLE = 'itest-http-role';
 const TENANT = '12ABC34501DE35';
 const PERMS = ['fiscal.manage', 'invoices.read', 'invoices.reconcile'];
 
+/** Permissões do usuário de teste, como o control plane as calcularia (o `PermissionGuard` real lê daqui). */
+let granted: string[] = [];
+
 class FakeAuthGuard implements CanActivate {
   canActivate(ctx: ExecutionContext) {
-    ctx.switchToHttp().getRequest().user = { id: USER, keycloakId: USER, name: 'Teste', email: 'itest-http@x.test' };
+    ctx.switchToHttp().getRequest().user = { id: USER, keycloakId: USER, name: 'Teste', email: 'itest-http@x.test', permissions: granted };
     return true;
   }
 }
@@ -39,6 +45,9 @@ describe.skipIf(!URL)('Importação de NF-e por HTTP (Postgres, integração)', 
   let release: () => Promise<void>;
   const keys = new Set<string>();
   const env = { ...process.env };
+  let cp: Awaited<ReturnType<typeof startFakeControlPlane>>;
+  /** Titulares da conta no control plane: a empresa do certificado, outra empresa (outra raiz) e uma pessoa. */
+  let party: { company: string; otherRoot: string; person: string };
 
   const cleanup = async () => {
     await db.supplierItemMap.deleteMany({ where: { supplierCnpj: '11222333000181' } });
@@ -48,22 +57,12 @@ describe.skipIf(!URL)('Importação de NF-e por HTTP (Postgres, integração)', 
     await db.fiscalAuditLog.deleteMany({ where: { userId: USER } });
     await db.fiscalSyncState.deleteMany();
     await db.fiscalCredential.deleteMany();
-    await db.tenantFiscalSettings.deleteMany({ where: { cnpj: TENANT } });
-    await db.userRole.deleteMany({ where: { userId: USER } });
-    await db.rolePermission.deleteMany({ where: { roleId: ROLE } });
-    await db.role.deleteMany({ where: { id: ROLE } });
-    await db.permission.deleteMany({ where: { id: { startsWith: 'itest-http-' } } });
+    await db.tenantFiscalSettings.deleteMany();
     await db.user.deleteMany({ where: { id: USER } });
   };
 
   const grant = async (keysToGrant: string[]) => {
-    await db.userRole.deleteMany({ where: { userId: USER } });
-    await db.rolePermission.deleteMany({ where: { roleId: ROLE } });
-    for (const key of keysToGrant) {
-      const perm = await db.permission.upsert({ where: { key }, create: { id: `itest-http-${key}`, key, label: key }, update: {} });
-      await db.rolePermission.create({ data: { roleId: ROLE, permissionId: perm.id } });
-    }
-    await db.userRole.create({ data: { userId: USER, roleId: ROLE } });
+    granted = [...keysToGrant];
   };
 
   beforeAll(async () => {
@@ -77,10 +76,20 @@ describe.skipIf(!URL)('Importação de NF-e por HTTP (Postgres, integração)', 
     if ((await db.fiscalCredential.count()) > 0) throw new Error('Há credencial fiscal no banco: recusando rodar o teste de integração');
     await cleanup();
     await db.user.create({ data: { id: USER, keycloakId: USER, name: 'Teste', email: 'itest-http@x.test' } });
-    await db.role.create({ data: { id: ROLE, name: 'itest-http-role' } });
+
+    cp = await startFakeControlPlane();
+    party = {
+      company: cp.add({ orgId: TEST_ORG, kind: 'company', document: TENANT, name: 'OFICINA TESTE' }).id,
+      otherRoot: cp.add({ orgId: TEST_ORG, kind: 'company', document: '11222333000181', name: 'OUTRA EMPRESA LTDA' }).id,
+      person: cp.add({ orgId: TEST_ORG, kind: 'person', document: '52998224725', name: 'Fulano' }).id,
+    };
+    const cfg = { url: cp.url, apiKey: cp.apiKey };
+    @Global()
+    @Module({ providers: [{ provide: ControlPlaneConfig, useValue: cfg }, FiscalPartyService], exports: [FiscalPartyService] })
+    class ControlPlaneTestModule {}
 
     const moduleRef = await Test.createTestingModule({
-      imports: [PrismaModule, FiscalInboundModule],
+      imports: [PrismaModule, ControlPlaneTestModule, FiscalInboundModule],
       providers: [
         { provide: APP_GUARD, useClass: FakeAuthGuard },
         { provide: APP_GUARD, useClass: PermissionGuard },
@@ -92,6 +101,7 @@ describe.skipIf(!URL)('Importação de NF-e por HTTP (Postgres, integração)', 
 
   afterAll(async () => {
     await app?.close();
+    await cp?.close();
     await cleanup();
     await db.$disconnect();
     process.env = env;
@@ -105,7 +115,7 @@ describe.skipIf(!URL)('Importação de NF-e por HTTP (Postgres, integração)', 
     await db.part.deleteMany({ where: { sku: { startsWith: 'ITEST-' } } });
     await db.fiscalSyncState.deleteMany();
     await db.fiscalCredential.deleteMany();
-    await db.tenantFiscalSettings.deleteMany({ where: { cnpj: TENANT } });
+    await db.tenantFiscalSettings.deleteMany();
     await grant(PERMS);
   });
 
@@ -147,7 +157,7 @@ describe.skipIf(!URL)('Importação de NF-e por HTTP (Postgres, integração)', 
       await grant([]);
       const read = await http().get('/invoices').expect(403);
       expect(read.body.message).toContain('invoices.read');
-      await http().put('/fiscal/company').send({ cnpj: TENANT }).expect(403);
+      await http().put('/fiscal/company').send({ partyId: party.company }).expect(403);
       await http().post('/invoices/x/manifest').expect(403);
     });
 
@@ -219,10 +229,10 @@ describe.skipIf(!URL)('Importação de NF-e por HTTP (Postgres, integração)', 
       expect(conflict.body.message).toBeTruthy();
     });
 
-    it('preço de venda é obrigatório no cadastro de peça', async () => {
+    it('preço de venda é opcional no cadastro de peça, mas não pode ser negativo', async () => {
       const inv = await seedInvoice();
-      const res = await http().post(`/invoices/${inv.id}/items/1/create-part`).send({ sku: 'ITEST-X' }).expect(400);
-      expect(res.body.message).toContain('preço de venda');
+      const res = await http().post(`/invoices/${inv.id}/items/1/create-part`).send({ sku: 'ITEST-X', sellPrice: -1 }).expect(400);
+      expect(res.body.message).toContain('negativo');
     });
   });
 
@@ -235,10 +245,11 @@ describe.skipIf(!URL)('Importação de NF-e por HTTP (Postgres, integração)', 
         .send({ pfxBase64: pfx.toString('base64'), password, environment: 'HOMOLOGATION', ...extra });
     };
 
-    it('fluxo da tela: CNPJ → certificado → status → ligar → remover, sem nunca devolver segredo', async () => {
-      // 1. empresa (a UI manda o CNPJ já sem máscara; a API aceita com máscara também)
-      const company = await http().put('/fiscal/company').send({ cnpj: '12.ABC.345/01DE-35', legalName: 'OFICINA TESTE', ufCode: 35 }).expect(200);
-      expect(company.body).toEqual({ cnpj: TENANT, legalName: 'OFICINA TESTE', ufCode: 35 });
+    it('fluxo da tela: empresa (titular) → certificado → status → ligar → remover, sem nunca devolver segredo', async () => {
+      // 1. empresa: escolhe o titular da conta; CNPJ e razão social vêm do control plane
+      const company = await http().put('/fiscal/company').send({ partyId: party.company }).expect(200);
+      expect(company.body).toEqual({ partyId: party.company, cnpj: TENANT, legalName: 'OFICINA TESTE', ufCode: null });
+      expect(await db.tenantFiscalSettings.findFirst({ select: { partyId: true } })).toEqual({ partyId: party.company }); // só a escolha fica no Fixer
       expect((await http().get('/fiscal/company').expect(200)).body.cnpj).toBe(TENANT);
 
       // 2. certificado
@@ -283,7 +294,7 @@ describe.skipIf(!URL)('Importação de NF-e por HTTP (Postgres, integração)', 
       // Sem certificado: objeto com alert null (o corpo nunca vem vazio).
       expect((await http().get('/fiscal/certificate-alert').expect(200)).body).toEqual({ alert: null });
 
-      await http().put('/fiscal/company').send({ cnpj }).expect(200);
+      await http().put('/fiscal/company').send({ partyId: party.company }).expect(200);
       await upload().expect(201);
       expect((await http().get('/fiscal/certificate-alert').expect(200)).body).toEqual({ alert: null });
 
@@ -298,7 +309,7 @@ describe.skipIf(!URL)('Importação de NF-e por HTTP (Postgres, integração)', 
     });
 
     it('ciência automática exige o aceite da obrigação de manifestação conclusiva', async () => {
-      await http().put('/fiscal/company').send({ cnpj }).expect(200);
+      await http().put('/fiscal/company').send({ partyId: party.company }).expect(200);
       await upload().expect(201);
       const refused = await http().patch('/fiscal/credentials').send({ autoManifest: true }).expect(400);
       expect(refused.body.message).toContain('acknowledgeManifestDuty');
@@ -307,7 +318,7 @@ describe.skipIf(!URL)('Importação de NF-e por HTTP (Postgres, integração)', 
     });
 
     it('certificado de outra empresa, senha errada e CNPJ inválido são recusados com mensagem legível', async () => {
-      await http().put('/fiscal/company').send({ cnpj }).expect(200);
+      await http().put('/fiscal/company').send({ partyId: party.company }).expect(200);
 
       const other = makePfx({ cnpj: '11222333000181' });
       const wrongCompany = await http().post('/fiscal/credentials').send({ pfxBase64: other.pfx.toString('base64'), password: other.password }).expect(400);
@@ -317,19 +328,21 @@ describe.skipIf(!URL)('Importação de NF-e por HTTP (Postgres, integração)', 
       expect(wrongPass.body.message).toMatch(/Senha/);
       expect(wrongPass.body.message).not.toContain('errada');
 
-      const badCnpj = await http().put('/fiscal/company').send({ cnpj: '11.222.333/0001-82' }).expect(400);
-      expect(badCnpj.body.message).toContain('CNPJ inválido');
+      // titular de outra conta (ou inexistente) é 404; pessoa física não serve de empresa; corpo fora do formato é 400
+      await http().put('/fiscal/company').send({ partyId: '99999999-9999-4999-8999-999999999999' }).expect(404);
+      expect((await http().put('/fiscal/company').send({ partyId: party.person }).expect(422)).body.message).toContain('empresa');
+      await http().put('/fiscal/company').send({ cnpj }).expect(400);
     });
 
-    it('sem o CNPJ da empresa cadastrado, o upload é recusado com a instrução certa', async () => {
+    it('sem a empresa escolhida, o upload é recusado com a instrução certa', async () => {
       const res = await upload().expect(400);
-      expect(res.body.message).toContain('Cadastre o CNPJ');
+      expect(res.body.message).toContain('Escolha a empresa');
     });
 
-    it('trocar a raiz do CNPJ com certificado enviado → 409', async () => {
-      await http().put('/fiscal/company').send({ cnpj }).expect(200);
+    it('trocar para um titular de outra raiz com certificado enviado → 409', async () => {
+      await http().put('/fiscal/company').send({ partyId: party.company }).expect(200);
       await upload().expect(201);
-      await http().put('/fiscal/company').send({ cnpj: '11222333000181' }).expect(409);
+      expect((await http().put('/fiscal/company').send({ partyId: party.otherRoot }).expect(409)).body.message).toContain('Remova o certificado');
     });
   });
 });

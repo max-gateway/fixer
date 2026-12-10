@@ -1,3 +1,4 @@
+import { FiscalPartyService } from '../../control-plane/fiscal-party.service.js';
 import { hostname } from 'node:os';
 import { TenantContext } from '../../tenancy/tenant-context.js';
 import { Inject, Injectable, Logger, Optional, type OnApplicationShutdown, type OnModuleInit } from '@nestjs/common';
@@ -36,6 +37,7 @@ export class GatewayConsumer implements OnModuleInit, OnApplicationShutdown {
 
   constructor(
     private readonly prisma: PrismaService,
+    private readonly party: FiscalPartyService,
     @Optional() @Inject(GatewayClient) private readonly gateway: GatewayClient | null,
     @Optional() @Inject(GATEWAY_CONFIG) private readonly cfg: GatewayConfig | null,
     /** Descobre as organizações com certificado habilitado. Sem ele (testes), o ciclo roda na organização do contexto. */
@@ -82,11 +84,12 @@ export class GatewayConsumer implements OnModuleInit, OnApplicationShutdown {
   /** Um ciclo DA ORGANIZAÇÃO DO CONTEXTO: conquista o lease, puxa e grava os documentos novos, espelha o estado do gateway. */
   async tick(now: Date = new Date()): Promise<{ pulled: number; counters: BatchCounters[] } | null> {
     const cred = await this.prisma.fiscalCredential.findUnique({ where: { orgId: TenantContext.require() }, select: { enabled: true } });
-    const settings = await this.prisma.tenantFiscalSettings.findUnique({ where: { orgId: TenantContext.require() }, select: { cnpj: true } });
-    if (!cred || !settings?.cnpj) return null; // sem certificado cadastrado: nada a consumir
+    if (!cred) return null; // sem certificado cadastrado: nada a consumir
+    const party = await this.party.current(); // titular no control plane; fora do ar = o ciclo falha e tenta no próximo
+    if (!party) return null; // sem empresa escolhida: nada a consumir
     if (!(await this.acquire(now))) return null;
     try {
-      return await this.consume(settings.cnpj, now);
+      return await this.consume(party.cnpj, now);
     } finally {
       await this.release();
     }

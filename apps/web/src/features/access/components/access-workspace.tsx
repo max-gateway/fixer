@@ -1,6 +1,6 @@
 'use client';
 
-import { CircleAlert, Grid3x3, History, Info, KeyRound, MailPlus, ShieldCheck, UserCheck, Users } from 'lucide-react';
+import { Grid3x3, KeyRound, MailPlus, ShieldCheck, UserCheck, Users } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -9,17 +9,16 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { useAccessData } from '../hooks';
 import { ACCESS_MANAGE, countByStatus, EMPTY_FILTER, type MemberFilter } from '../model';
-import type { AccessInitial, DirectoryState, Seats } from '../types';
-import { AuditPanel } from './audit-panel';
+import type { AccessInitial, Seats } from '../types';
 import { InviteDialog } from './invite-dialog';
 import { MembersPanel } from './members-panel';
 import { PermissionMatrix } from './permission-matrix';
 import { RolesPanel } from './roles-panel';
 
-type Tab = 'pessoas' | 'papeis' | 'matriz' | 'historico';
+type Tab = 'pessoas' | 'papeis' | 'matriz';
 
 /**
- * Tela de acessos: pessoas, papéis, matriz de permissões e histórico. Só depende dos hooks do módulo (que dependem do
+ * Tela de acessos: pessoas, papéis e matriz de permissões (a trilha das mudanças fica no control plane). Só depende dos hooks do módulo (que dependem do
  * cliente injetável), então pode ser montada em qualquer rota ou host.
  */
 export function AccessWorkspace({ initial, initialTab = 'pessoas' }: { initial: AccessInitial; initialTab?: Tab }) {
@@ -40,7 +39,6 @@ function Workspace({ initial, initialTab }: { initial: AccessInitial; initialTab
   const canManage = me.permissions.includes(ACCESS_MANAGE);
   const counts = useMemo(() => countByStatus(members.members), [members.members]);
   const managerCount = members.members.filter((m) => m.isManager).length;
-  const canInvite = canManage && members.directory.status === 'ok';
 
   const showPeople = (patch: Partial<MemberFilter>) => {
     setFilter({ ...EMPTY_FILTER, ...patch });
@@ -67,15 +65,13 @@ function Workspace({ initial, initialTab }: { initial: AccessInitial; initialTab
           <div className="flex items-center gap-3">
             <SeatMeter seats={members.seats} />
             {canManage && (
-              <Button onClick={() => setInviteOpen(true)} disabled={!canInvite} title={canInvite ? undefined : 'Convites indisponíveis: veja o aviso abaixo'} className="shadow-[0_6px_16px_-6px_var(--brand-primary)]">
+              <Button onClick={() => setInviteOpen(true)} className="shadow-sm">
                 <MailPlus /> Convidar pessoa
               </Button>
             )}
           </div>
         </div>
       </header>
-
-      <DirectoryNotice directory={members.directory} canManage={canManage} />
 
       <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat icon={<UserCheck />} label="Ativas" value={counts.active} sub="já entraram" onClick={() => showPeople({ status: 'active' })} />
@@ -95,22 +91,16 @@ function Workspace({ initial, initialTab }: { initial: AccessInitial; initialTab
           <TabsTrigger value="matriz" className="group px-3">
             <Grid3x3 /> Matriz
           </TabsTrigger>
-          <TabsTrigger value="historico" className="group px-3">
-            <History /> Histórico
-          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="pessoas">
-          <MembersPanel members={members.members} roles={roles} catalog={catalog} filter={filter} onFilter={setFilter} canManage={canManage} directory={members.directory} />
+          <MembersPanel members={members.members} roles={roles} catalog={catalog} filter={filter} onFilter={setFilter} canManage={canManage} />
         </TabsContent>
         <TabsContent value="papeis">
           <RolesPanel roles={roles} catalog={catalog} canManage={canManage} />
         </TabsContent>
         <TabsContent value="matriz">
           <PermissionMatrix roles={roles} catalog={catalog} canManage={canManage} onOpenRole={() => setTab('papeis')} />
-        </TabsContent>
-        <TabsContent value="historico">
-          <AuditPanel catalog={catalog} />
         </TabsContent>
       </Tabs>
 
@@ -154,24 +144,6 @@ function SeatMeter({ seats }: { seats: Seats }) {
       </div>
       <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-muted" role="meter" aria-valuemin={0} aria-valuemax={seats.max} aria-valuenow={seats.used} aria-label="Usuários do plano">
         <div className={cn('h-full rounded-full transition-[width] duration-500', full ? 'bg-red-600' : pct >= 80 ? 'bg-amber-500' : 'bg-brand')} style={{ width: `${pct}%` }} />
-      </div>
-    </div>
-  );
-}
-
-function DirectoryNotice({ directory, canManage }: { directory: DirectoryState; canManage: boolean }) {
-  if (directory.status === 'ok' || !canManage) return null;
-  const off = directory.status === 'off';
-  return (
-    <div role="status" className={cn('flex items-start gap-3 rounded-xl border p-4 text-sm', off ? 'border-sky-200 bg-sky-50 text-sky-950' : 'border-amber-200 bg-amber-50 text-amber-950')}>
-      {off ? <Info aria-hidden className="mt-0.5 size-4 shrink-0" /> : <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />}
-      <div>
-        <p className="font-medium">{off ? 'Convites desligados' : 'Não foi possível consultar o diretório de login'}</p>
-        <p className="mt-0.5 opacity-90">
-          {off
-            ? 'Papéis e permissões funcionam normalmente para quem já entrou. Para convidar pessoas, configure o client de administração do Keycloak na API.'
-            : `${directory.message ?? 'Tente de novo em instantes.'} A lista mostra só quem já entrou no Fixer.`}
-        </p>
       </div>
     </div>
   );

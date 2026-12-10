@@ -1,7 +1,7 @@
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import type { ReactNode } from 'react';
-import { auth, signOut } from '@/auth';
+import { auth } from '@/auth';
 import { CertificateBanner } from '@/components/certificate-banner';
 import { AppShell, SIDEBAR_COOKIE } from '@/components/nav/app-shell';
 import { InboxProvider } from '@/components/notifications/inbox-provider';
@@ -23,17 +23,14 @@ async function loadCertificateAlert(): Promise<CertificateAlert | null> {
   }
 }
 
-async function signOutAction() {
-  'use server';
-  await signOut();
-}
-
 // Área interna da oficina (exige login via proxy.ts). O portal do cliente fica em /o/[token].
 export default async function AppLayout({ children }: { children: ReactNode }) {
   const b = getBranding();
   const session = await auth();
   // Multi-tenant: quem participa de mais de uma oficina precisa escolher antes de ver qualquer dado.
   const ctx = await getOrgContext();
+  // O Keycloak só autentica: quem entrou mas não tem acesso a nenhuma oficina (decisão do control plane) não vê o painel.
+  if (ctx.noAccess) redirect('/sem-acesso');
   if (ctx.needsChoice) redirect('/organizacoes');
   const current = ctx.active ? (await listOrganizations()).find((o) => o.id === ctx.active) : undefined;
   const org = ctx.active ? { name: current ? orgLabel(current) : `Oficina ${ctx.active.slice(0, 8)}`, canSwitch: ctx.orgs.length > 1 } : null;
@@ -50,10 +47,9 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
           Pular para o conteúdo
         </a>
         <AppShell
-          brand={{ name: b.displayName, logoUrl: b.logoUrl }}
+          brand={{ name: b.displayName, logoUrl: b.logoUrl, iconUrl: b.iconUrl, logoHasName: b.logoHasName }}
           user={user}
           org={org}
-          signOutAction={signOutAction}
           defaultCollapsed={defaultCollapsed}
           banner={certAlert && ctx.active ? <CertificateBanner alert={certAlert} orgId={ctx.active} /> : null}
         >

@@ -1,8 +1,6 @@
 import { verifyToken } from '@max-gateway/auth';
-import { Inject, Injectable, Optional, UnauthorizedException } from '@nestjs/common';
+import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { createRemoteJWKSet, type JWTPayload } from 'jose';
-import { PlanLimits } from '../control-plane/plan-limits.service.js';
-import { ProvisioningService } from '../control-plane/provisioning.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { TenantContext } from '../tenancy/tenant-context.js';
 import { AuthConfig } from './auth.config.js';
@@ -17,10 +15,6 @@ export class AuthService {
   constructor(
     private readonly config: AuthConfig,
     private readonly prisma: PrismaService,
-    /** O dono cadastrado pelo control plane vira Admin no primeiro login. Ausente em testes unitários. */
-    @Optional() @Inject(ProvisioningService) private readonly provisioning: ProvisioningService | null = null,
-    /** Limite de usuários do plano. Ausente em testes unitários. */
-    @Optional() @Inject(PlanLimits) private readonly limits: PlanLimits | null = null,
   ) {
     // jose faz cache das chaves e refaz o fetch quando aparece um kid novo.
     this.jwks = createRemoteJWKSet(config.jwksUrl);
@@ -38,17 +32,15 @@ export class AuthService {
     }
   }
 
-  /** Valida o access token e devolve o usuário da organização atual (criado/atualizado a partir dos claims). */
-  async authenticate(token: string): Promise<AuthUser> {
-    return this.syncUser(await this.verify(token));
+  /**
+   * Para quem já resolveu a identidade (o `TenantMiddleware`): grava o registro de domínio da pessoa na organização do contexto e devolve o usuário com as
+   * permissões calculadas pelo control plane (`principal.scopes`). Quem entra e com que permissão não se decide aqui.
+   */
+  async authenticatePayload(payload: JWTPayload, permissions: readonly string[]): Promise<AuthUser> {
+    return { ...(await this.syncUser(payload)), permissions };
   }
 
-  /** Para quem já validou o token (o middleware de tenancy): sincroniza o usuário na organização do contexto. */
-  authenticatePayload(payload: JWTPayload): Promise<AuthUser> {
-    return this.syncUser(payload);
-  }
-
-  private async syncUser(payload: JWTPayload): Promise<AuthUser> {
+  private async syncUser(payload: JWTPayload): Promise<Omit<AuthUser, 'permissions'>> {
     const keycloakId = payload.sub;
     const email = typeof payload.email === 'string' ? payload.email : undefined;
     if (!keycloakId || !email) {
@@ -61,17 +53,14 @@ export class AuthService {
           ? payload.preferred_username
           : email;
 
-    // Keycloak é a fonte da verdade: nome/e-mail são sobrescritos a cada login. O usuário é POR ORGANIZAÇÃO
-    // (a mesma pessoa em duas oficinas tem duas linhas, com papéis independentes).
+    // Registro de domínio (autor da OS, de pagamentos etc.): nome e e-mail vêm do token a cada login. É POR ORGANIZAÇÃO (a mesma pessoa em duas
+    // oficinas tem duas linhas). O acesso NÃO vem daqui: chegou até aqui quem o control plane deixou entrar nesta conta.
     const orgId = TenantContext.require();
-    await this.limits?.assertUserSlot(keycloakId);
     const user = await this.prisma.user.upsert({
       where: { orgId_keycloakId: { orgId, keycloakId } },
       create: { keycloakId, email, name, lastSeenAt: new Date() },
       update: { email, name, lastSeenAt: new Date() },
     });
-    if (!user.active) throw new UnauthorizedException('Usuário desativado');
-    await this.provisioning?.ensureOwnerAdmin({ id: user.id, email: user.email });
     return { id: user.id, keycloakId, name: user.name, email: user.email };
   }
 }

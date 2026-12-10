@@ -287,7 +287,7 @@ export type NfeVerdict =
 /**
  * Regras de §6.3: a nota só segue o fluxo automático se a chave é íntegra, somos o destinatário, ela é
  * saída do emitente (nossa compra) e está autorizada. Finalidade diferente de 1 passa, mas exige revisão.
- * `tenantCnpj` é o CNPJ de 14 posições cadastrado em TenantFiscalSettings; a comparação é exata: nota para
+ * `tenantCnpj` é o CNPJ de 14 posições do titular escolhido (control plane); a comparação é exata: nota para
  * outro estabelecimento da mesma raiz não é compra deste tenant (a distribuição devolve as de todos).
  */
 export function assessNfe(nfe: ParsedNfe, tenantCnpj: string): NfeVerdict {
