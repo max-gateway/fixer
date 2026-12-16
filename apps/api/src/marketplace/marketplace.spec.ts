@@ -1,18 +1,21 @@
 import { HttpException } from '@nestjs/common';
-import { ServiceError } from '@max-gateway/marketplace-accounts';
+import { ConnectionsError } from '@max-gateway/connections-client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PERMISSIONS } from '../auth/permissions.catalog.js';
 import { REQUIRED_PERMISSION } from '../auth/permissions.js';
-import { ConnectionsConfig, MarketplaceConfig } from './marketplace.config.js';
+import type { MarketplaceConfig } from './marketplace.config.js';
 import { MarketplaceController } from './marketplace.controller.js';
-import { serviceToken, toHttpException } from './marketplace.http.js';
-import { buildMarketplaceAccounts, MarketplaceService } from './marketplace.service.js';
+import { ServiceError, ServiceHttp, serviceToken, toHttpException } from './marketplace.http.js';
+import { buildMarketplaceHttp, MarketplaceService } from './marketplace.service.js';
 
 const ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const ACC = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const CH = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const req = { principal: { tenantId: ORG }, headers: { authorization: 'Bearer pessoa' } };
+const WHO = { orgId: ORG, token: 'pessoa' };
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
-// As regras de contas, apps, retorno do OAuth e canal são do pacote `@max-gateway/marketplace-accounts` (testadas lá). Aqui: o que é do Fixer.
+// O canal oficina → conta: a lista e os canais do `marketplace`; a conta (e o marketplace dela) do `connections`, lida com o token da pessoa.
 describe('token de serviço', () => {
   const http = vi.fn();
   beforeEach(() => http.mockReset());
@@ -38,104 +41,83 @@ describe('token de serviço', () => {
   });
 });
 
-describe('ligação ao pacote', () => {
-  const on = { enabled: true, baseUrl: 'https://x.test', tokenUrl: 'https://kc.test/token', clientId: 'c', clientSecret: 's', timeoutMs: 1000, returnUrl: 'https://app.test/r' } as never;
-  const off = { enabled: false } as never;
+describe('ligação ao serviço', () => {
+  it('sem configuração não há cliente: a tela diz "desligado" e as ações recusam com 503', async () => {
+    expect(buildMarketplaceHttp({ enabled: false } as MarketplaceConfig)).toBeNull();
+    expect(buildMarketplaceHttp({ enabled: true, baseUrl: 'https://mk.test', tokenUrl: 'https://kc.test/token', clientId: 'c', clientSecret: 's', timeoutMs: 1000 } as MarketplaceConfig)).not.toBeNull();
+    const service = new MarketplaceService(null, null);
+    expect(await service.overview(ORG)).toEqual({ enabled: false, providers: [], channels: [] });
+    await expect(service.setChannelState(ORG, CH, 'pause')).rejects.toMatchObject({ status: 503 });
+  });
 
-  it('sem configuração de um dos dois serviços não há pacote (a tela diz "desligado" e as ações recusam com 503)', async () => {
-    expect(buildMarketplaceAccounts(off, on as unknown as ConnectionsConfig)).toBeNull();
-    expect(buildMarketplaceAccounts(on as unknown as MarketplaceConfig, off)).toBeNull();
-    expect(buildMarketplaceAccounts(on as unknown as MarketplaceConfig, on as unknown as ConnectionsConfig)).not.toBeNull();
-    const service = new MarketplaceService(null);
-    expect(await service.overview(ORG)).toEqual({ enabled: false, providers: [], families: [], authorizationOutcomes: {} });
-    await expect(service.connect(ORG, 'mercadolivre', 'Loja')).rejects.toMatchObject({ status: 503 });
+  it('o cliente manda a organização, repete UMA vez no 401 com a mesma chave e traduz o erro do serviço', async () => {
+    const http = vi.fn();
+    const token = { get: vi.fn().mockResolvedValue('tk'), invalidate: vi.fn() };
+    const mk = new ServiceHttp({ baseUrl: 'https://mk.test', token, timeoutMs: 1000, fetch: http as never });
+    http.mockResolvedValueOnce(json(401, {})).mockResolvedValueOnce(json(200, { ok: true }));
+    await mk.request(ORG, 'POST', '/v1/channels/x/pause', {});
+    expect(token.invalidate).toHaveBeenCalledTimes(1);
+    const [first, second] = http.mock.calls.map((c) => c[1].headers as Record<string, string>);
+    expect(first!['x-org-id']).toBe(ORG);
+    expect(first!['idempotency-key']).toBe(second!['idempotency-key']);
+    http.mockResolvedValueOnce(json(409, { error: { code: 'conflict', message: 'já existe' } }));
+    await expect(mk.request(ORG, 'GET', '/v1/channels')).rejects.toMatchObject({ status: 409, message: 'já existe' });
   });
 });
 
 describe('MarketplaceService', () => {
-  const a = { overview: vi.fn(), connect: vi.fn(), registerApp: vi.fn(), reauthorize: vi.fn(), link: vi.fn(), revoke: vi.fn(), pauseChannel: vi.fn(), resumeChannel: vi.fn() };
-  const service = () => new MarketplaceService(a as never);
-  beforeEach(() => Object.values(a).forEach((f) => f.mockReset().mockResolvedValue({})));
-
-  it('a visão é a do pacote, marcada como ligada; a organização é a da oficina', async () => {
-    a.overview.mockResolvedValue({ providers: [{ slug: 'mercadolivre' }], families: [], authorizationOutcomes: {} });
-    expect(await service().overview(ORG)).toEqual({ enabled: true, providers: [{ slug: 'mercadolivre' }], families: [], authorizationOutcomes: {} });
-    expect(a.overview).toHaveBeenCalledWith(ORG);
+  const mk = { request: vi.fn() };
+  const management = { account: vi.fn() };
+  const service = () => new MarketplaceService(mk as never, { management, config: {} } as never);
+  beforeEach(() => {
+    mk.request.mockReset();
+    management.account.mockReset();
   });
 
-  it('as ações vão ao pacote com a organização; vincular usa a própria organização como loja (o Fixer não tem lojas)', async () => {
-    await service().connect(ORG, 'shopee', 'Loja', { clientId: '1', clientSecret: 's' });
-    expect(a.connect).toHaveBeenCalledWith(ORG, 'shopee', 'Loja', { clientId: '1', clientSecret: 's' });
-    await service().link(ORG, ACC);
-    expect(a.link).toHaveBeenCalledWith(ORG, ACC);
-    await service().reauthorize(ORG, ACC);
-    await service().revoke(ORG, ACC);
-    await service().registerApp(ORG, 'shopee', 'c', 's');
-    expect(a.reauthorize).toHaveBeenCalledWith(ORG, ACC);
-    expect(a.revoke).toHaveBeenCalledWith(ORG, ACC);
-    expect(a.registerApp).toHaveBeenCalledWith(ORG, 'shopee', 'c', 's');
+  it('a visão traz os marketplaces e os canais vivos da oficina', async () => {
+    mk.request.mockImplementation(async (_org: string, _m: string, path: string) =>
+      path === '/v1/providers'
+        ? { items: [{ slug: 'mercadolivre', name: 'Mercado Livre', capabilities: ['publish'], credentials: {} }] }
+        : { items: [{ id: CH, storeId: ORG, provider: 'mercadolivre', accountId: ACC, state: 'active' }, { id: 'x', storeId: ORG, provider: 'mercadolivre', accountId: 'y', state: 'revoked' }] },
+    );
+    const out = await service().overview(ORG);
+    expect(out).toEqual({ enabled: true, providers: [{ slug: 'mercadolivre', name: 'Mercado Livre', capabilities: ['publish'] }], channels: [{ id: CH, storeId: ORG, provider: 'mercadolivre', accountId: ACC, state: 'active' }] });
   });
 
-  it('pausar e retomar são do canal', async () => {
-    await service().setConnectionState(ORG, 'c1', 'pause');
-    await service().setConnectionState(ORG, 'c1', 'resume');
-    expect(a.pauseChannel).toHaveBeenCalledWith(ORG, 'c1');
-    expect(a.resumeChannel).toHaveBeenCalledWith(ORG, 'c1');
+  it('vincular usa o marketplace da conta (do connections, com o token da pessoa) e a oficina como loja', async () => {
+    management.account.mockResolvedValue({ id: ACC, connector: 'mercadolivre', state: 'active' });
+    mk.request.mockResolvedValue({});
+    await service().link(WHO, ACC);
+    expect(management.account).toHaveBeenCalledWith(WHO, ACC);
+    expect(mk.request).toHaveBeenCalledWith(ORG, 'PUT', `/v1/channels/${ORG}/mercadolivre`, { accountId: ACC });
+    management.account.mockResolvedValue({ id: ACC, connector: 'mercadolivre', state: 'pending' });
+    await expect(service().link(WHO, ACC)).rejects.toMatchObject({ status: 400 });
+    management.account.mockRejectedValue(new ConnectionsError(404, 'not_found', 'conta'));
+    await expect(service().link(WHO, ACC)).rejects.toMatchObject({ status: 404 });
   });
 
-  it('recusa do serviço (403) chega à pessoa; falha de rede vira 503 sem vazar detalhe; 404 não diz mais que "não encontrado"', async () => {
-    a.revoke.mockRejectedValueOnce(new ServiceError(403, 'forbidden', 'o plano não inclui app próprio'));
-    await expect(service().revoke(ORG, ACC)).rejects.toMatchObject({ status: 403 });
-    a.revoke.mockRejectedValueOnce(new Error('ECONNREFUSED 10.0.0.5:3600'));
-    const err = (await service().revoke(ORG, ACC).catch((e: unknown) => e)) as HttpException;
-    expect(err.getStatus()).toBe(503);
-    expect(JSON.stringify(err.getResponse())).not.toContain('10.0.0.5');
-    expect(toHttpException(new ServiceError(404, 'not_found', 'conta x da org y')).getResponse()).toEqual({ message: 'Não encontrado.' });
+  it('erro: recusa de regra leva a mensagem; o resto vira 503', () => {
+    expect(toHttpException(new ServiceError(409, 'conflict', 'Já vinculada')).getStatus()).toBe(409);
+    expect(toHttpException(new ServiceError(500, 'x', 'y')).getStatus()).toBe(503);
+    expect(toHttpException(new Error('rede')).getStatus()).toBe(503);
+    expect(toHttpException(new HttpException('x', 418)).getStatus()).toBe(418);
   });
 });
 
 describe('MarketplaceController', () => {
-  const service = { overview: vi.fn(), connect: vi.fn(), registerApp: vi.fn(), reauthorize: vi.fn(), link: vi.fn(), revoke: vi.fn(), setConnectionState: vi.fn() };
-  const limits = { assertFeature: vi.fn() };
-  const controller = new MarketplaceController(service as never, limits as never);
-  const req = { principal: { tenantId: ORG } };
-  beforeEach(() => {
-    Object.values(service).forEach((f) => f.mockReset().mockResolvedValue({}));
-    limits.assertFeature.mockReset().mockResolvedValue(undefined);
-  });
+  const svc = { overview: vi.fn(), link: vi.fn(), setChannelState: vi.fn() };
+  const controller = new MarketplaceController(svc as never);
+  beforeEach(() => Object.values(svc).forEach((f) => f.mockReset().mockResolvedValue({})));
 
-  it('conectar: o marketplace vem da rota (validado), a organização do Principal; o direito do plano é conferido POR marketplace', async () => {
-    await controller.connect('shopee', { label: '  Loja  ' }, req);
-    expect(limits.assertFeature).toHaveBeenCalledWith('connections.connector.shopee');
-    expect(service.connect).toHaveBeenCalledWith(ORG, 'shopee', 'Loja', undefined);
-    await controller.connect('mercadolivre', { label: 'Loja', clientId: '1', clientSecret: 's' }, req);
-    expect(service.connect).toHaveBeenLastCalledWith(ORG, 'mercadolivre', 'Loja', { clientId: '1', clientSecret: 's' });
-  });
-
-  it.each([
-    ['nome vazio', 'shopee', { label: '' }, /nome/i],
-    ['credencial pela metade', 'shopee', { label: 'x', clientId: '1' }, /juntos/],
-    ['campo extra (a organização nunca vem do corpo)', 'shopee', { label: 'x', orgId: 'outra' }, /./],
-    ['marketplace malformado', '../etc', { label: 'x' }, /Marketplace inválido/],
-  ])('400 e nada é chamado: %s', async (_n, provider, body, message) => {
-    await expect(controller.connect(provider, body, req)).rejects.toMatchObject({ status: 400 });
-    await expect(controller.connect(provider, body, req)).rejects.toThrow(message);
-    expect(service.connect).not.toHaveBeenCalled();
-  });
-
-  it('plano que desliga o marketplace (402) barra antes de falar com o serviço', async () => {
-    limits.assertFeature.mockRejectedValue(new HttpException({ error: 'feature_not_in_plan' }, 402));
-    await expect(controller.connect('shopee', { label: 'x' }, req)).rejects.toMatchObject({ status: 402 });
-    await expect(controller.registerApp('shopee', { clientId: '1', clientSecret: 's' }, req)).rejects.toMatchObject({ status: 402 });
-    expect(service.connect).not.toHaveBeenCalled();
-    expect(service.registerApp).not.toHaveBeenCalled();
-  });
-
-  it('o app: Client ID e Secret são obrigatórios, nada volta na resposta e campo extra é recusado', async () => {
-    expect(await controller.registerApp('mercadolivre', { clientId: ' 123 ', clientSecret: 'abc' }, req)).toBeUndefined();
-    expect(service.registerApp).toHaveBeenCalledWith(ORG, 'mercadolivre', '123', 'abc');
-    await expect(controller.registerApp('mercadolivre', { clientId: '', clientSecret: 'abc' }, req)).rejects.toThrow(/Client ID/);
-    await expect(controller.registerApp('mercadolivre', { clientId: '1', clientSecret: 'a', extra: 1 }, req)).rejects.toThrow();
+  it('a organização vem do Principal; vincular leva o token da pessoa', async () => {
+    await controller.overview(req);
+    expect(svc.overview).toHaveBeenCalledWith(ORG);
+    await controller.link(ACC, req);
+    expect(svc.link).toHaveBeenCalledWith(WHO, ACC);
+    await controller.pause(CH, req);
+    await controller.resume(CH, req);
+    expect(svc.setChannelState).toHaveBeenNthCalledWith(1, ORG, CH, 'pause');
+    expect(svc.setChannelState).toHaveBeenNthCalledWith(2, ORG, CH, 'resume');
   });
 
   it('toda rota exige permissão que existe no catálogo; ler é uma, mudar é outra', () => {
@@ -144,6 +126,6 @@ describe('MarketplaceController', () => {
     const required = Object.getOwnPropertyNames(proto).filter((n) => n !== 'constructor').map((n) => Reflect.getMetadata(REQUIRED_PERMISSION, proto[n]!));
     expect(required.every((k) => keys.has(k))).toBe(true);
     expect(required.filter((k) => k === 'marketplace.read')).toHaveLength(1);
-    expect(required.filter((k) => k === 'marketplace.manage')).toHaveLength(7);
+    expect(required.filter((k) => k === 'marketplace.manage')).toHaveLength(3);
   });
 });

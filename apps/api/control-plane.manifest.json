@@ -111,13 +111,25 @@
           "key": "marketplace.read",
           "effect": "read",
           "audience": "customer",
-          "description": "Ver as contas de marketplace"
+          "description": "Ver os canais de marketplace da oficina"
         },
         {
           "key": "marketplace.manage",
           "effect": "write",
           "audience": "customer",
-          "description": "Conectar, pausar e desconectar contas de marketplace"
+          "description": "Vincular, pausar e retomar o canal de marketplace da oficina"
+        },
+        {
+          "key": "connections.read",
+          "effect": "read",
+          "audience": "customer",
+          "description": "Ver as contas conectadas (marketplaces, pagamentos e outros serviços)"
+        },
+        {
+          "key": "connections.manage",
+          "effect": "write",
+          "audience": "customer",
+          "description": "Conectar, reautorizar e desconectar contas e escolher os usos de cada uma"
         },
         {
           "key": "workforce.read",
@@ -154,6 +166,8 @@
             "catalog.link",
             "marketplace.read",
             "marketplace.manage",
+            "connections.read",
+            "connections.manage",
             "workforce.read",
             "workforce.manage"
           ]
