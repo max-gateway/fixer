@@ -92,13 +92,11 @@ describe('ConnectionsController', () => {
     expect(toHttpException(new Error('rede')).getStatus()).toBe(503);
   });
 
-  it('toda rota exige permissão que existe no catálogo; ler é uma, mudar é outra', () => {
-    const keys = new Set(PERMISSIONS.map((p) => p.key));
+  it('nenhuma rota tem permissão do Fixer: quem decide é o connections, pelo token da pessoa', () => {
     const proto = ConnectionsController.prototype as unknown as Record<string, object>;
-    const names = Object.getOwnPropertyNames(proto).filter((n) => n !== 'constructor' && typeof proto[n] === 'function' && !['run'].includes(n));
-    const required = names.map((n) => Reflect.getMetadata(REQUIRED_PERMISSION, proto[n]!));
-    expect(required.every((k) => keys.has(k))).toBe(true);
-    expect(required.filter((k) => k === 'connections.read')).toHaveLength(2);
-    expect(required.filter((k) => k === 'connections.manage')).toHaveLength(7);
+    const names = Object.getOwnPropertyNames(proto).filter((n) => n !== 'constructor' && typeof proto[n] === 'function');
+    expect(names.length).toBeGreaterThanOrEqual(9);
+    expect(names.map((n) => Reflect.getMetadata(REQUIRED_PERMISSION, proto[n]!)).filter(Boolean)).toEqual([]);
+    expect(PERMISSIONS.some((p) => p.key.startsWith('connections.'))).toBe(false);
   });
 });

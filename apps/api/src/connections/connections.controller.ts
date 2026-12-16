@@ -1,7 +1,6 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpException, Inject, Param, ParseUUIDPipe, Post, Put, Query, Req, ServiceUnavailableException } from '@nestjs/common';
 import { ConnectionsError, type Caller, type ConnectionsManagement } from '@max-gateway/connections-client';
 import { z } from 'zod';
-import { RequirePermission } from '../auth/permissions.js';
 import { parse } from '../common/parse.js';
 import type { ConnectionsPageConfig } from './connections.config.js';
 
@@ -53,6 +52,12 @@ const Connect = z
  * Página Conexões da oficina (Configurações → Conexões): o catálogo de conectores que a plataforma oferece, para qualquer conector (não só marketplace). A API
  * repassa as ações da pessoa ao `connections` com o token dela e a organização do Principal. Token e segredo de conta externa nunca passam por aqui.
  */
+/**
+ * Página Conexões: repassa ao `connections` o token da PESSOA e a oficina do contexto. Quem pode ler ou conectar é decisão do `connections`
+ * (`connections:read` / `connections:write`, papel `connections_admin` dado pelo control plane a dono e admin da conta): o Fixer não tem permissão
+ * própria para isto e a recusa do serviço (403) chega à pessoa com a mensagem dele. Aqui só vale o que vale para toda rota: pessoa autenticada,
+ * membro da oficina do contexto.
+ */
 @Controller('connections')
 export class ConnectionsController {
   constructor(@Inject(CONNECTIONS_PAGE) private readonly page: ConnectionsPage | null) {}
@@ -67,7 +72,6 @@ export class ConnectionsController {
   }
 
   @Get()
-  @RequirePermission('connections.read')
   async overview(@Req() req: ConnectionsRequest) {
     if (!this.page) return { enabled: false, categories: [], items: [], authorizationOutcomes: {}, accounts: [], apps: [], conditions: [] };
     const who = callerOf(req);
@@ -80,7 +84,6 @@ export class ConnectionsController {
   /** Conecta: `uses` são os usos que a pessoa confirmou. No OAuth devolve a URL de autorização; na credencial preenchida, os campos a enviar. */
   @Post('accounts')
   @HttpCode(200)
-  @RequirePermission('connections.manage')
   connect(@Body() body: unknown, @Req() req: ConnectionsRequest) {
     const input = parse(Connect, body);
     const who = callerOf(req);
@@ -92,7 +95,6 @@ export class ConnectionsController {
 
   @Post('accounts/:id/reauthorize')
   @HttpCode(200)
-  @RequirePermission('connections.manage')
   reauthorize(@Param('id', ParseUUIDPipe) id: string, @Body() body: { version?: unknown }, @Req() req: ConnectionsRequest) {
     const version = parse(Version, body?.version);
     const who = callerOf(req);
@@ -104,7 +106,6 @@ export class ConnectionsController {
 
   @Post('accounts/:id/credential')
   @HttpCode(200)
-  @RequirePermission('connections.manage')
   sendCredential(@Param('id', ParseUUIDPipe) id: string, @Body() body: { version?: unknown; fields?: unknown }, @Req() req: ConnectionsRequest) {
     const version = parse(Version, body?.version);
     const fields = parse(Fields, body?.fields);
@@ -114,7 +115,6 @@ export class ConnectionsController {
 
   @Delete('accounts/:id')
   @HttpCode(200)
-  @RequirePermission('connections.manage')
   revoke(@Param('id', ParseUUIDPipe) id: string, @Query('version') version: string, @Req() req: ConnectionsRequest) {
     const v = parse(Version, version);
     const who = callerOf(req);
@@ -122,7 +122,6 @@ export class ConnectionsController {
   }
 
   @Get('accounts/:id/uses')
-  @RequirePermission('connections.read')
   uses(@Param('id', ParseUUIDPipe) id: string, @Req() req: ConnectionsRequest) {
     const who = callerOf(req);
     return this.run((m) => m.uses(who, id));
@@ -130,7 +129,6 @@ export class ConnectionsController {
 
   @Post('accounts/:id/uses')
   @HttpCode(200)
-  @RequirePermission('connections.manage')
   enableUse(@Param('id', ParseUUIDPipe) id: string, @Body() body: { use?: unknown }, @Req() req: ConnectionsRequest) {
     const use = parse(ClientId, body?.use);
     const who = callerOf(req);
@@ -139,7 +137,6 @@ export class ConnectionsController {
 
   @Delete('accounts/:id/uses/:use')
   @HttpCode(200)
-  @RequirePermission('connections.manage')
   declineUse(@Param('id', ParseUUIDPipe) id: string, @Param('use') use: string, @Req() req: ConnectionsRequest) {
     const clientId = parse(ClientId, use);
     const who = callerOf(req);
@@ -148,7 +145,6 @@ export class ConnectionsController {
 
   /** App próprio da oficina para o conector (onde o conector admite): troca o segredo do ativo ou cadastra um. */
   @Put('apps/:connector')
-  @RequirePermission('connections.manage')
   saveApp(@Param('connector') connector: string, @Body() body: { fields?: unknown }, @Req() req: ConnectionsRequest) {
     const slug = parse(Slug, connector);
     const fields = parse(Fields, body?.fields);

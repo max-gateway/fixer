@@ -3,7 +3,7 @@ import { ConnectionsCard } from './connections-card';
 
 export const metadata = { title: 'Conexões' };
 
-// As permissões (`connections.read` e `connections.manage`) são conferidas pela API: sem elas a lista responde com a mensagem pronta e o cartão a mostra.
+// Quem pode ler ou conectar é decisão do serviço `connections` (token da pessoa); a recusa chega com a mensagem pronta do serviço e o cartão a mostra.
 export default function ConnectionsPage() {
   return (
     <section className="space-y-5">
