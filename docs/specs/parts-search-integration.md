@@ -46,7 +46,7 @@
 
 ## 4. Identidade: adoção do `@max-gateway/auth`
 
-**Hoje:** `TenantMiddleware` valida o JWT, lê o claim `organization` mais `OrgMembership` (alimentada por `identity.member_ready`) e abre o `TenantContext`; `AuthGuard` sincroniza `User`. Organização errada responde 403.
+**Hoje:** `TenantMiddleware` valida o JWT, resolve a organização pelo diretório do control plane (nunca pelo token) e abre o `TenantContext`; `AuthGuard` sincroniza `User`. Organização errada responde 403.
 
 **Alvo:**
 

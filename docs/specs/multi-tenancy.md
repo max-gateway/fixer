@@ -55,7 +55,7 @@ Em produção os papéis são criados com senhas próprias (secret manager). Mig
 1. **`TenantContext`** (AsyncLocalStorage): a organização da operação em andamento.
 2. **Requisição autenticada** — `TenantMiddleware`: `AuthService.verify` valida o JWT pelo `@max-gateway/auth` (assinatura, emissor, **audiência da API**
    `AUTH_AUDIENCE`, vida ≤ 15 min, `iat`) e `resolvePrincipal` define a organização a partir da **participação registrada** (`OrgMembership`, alimentada pelos
-   eventos do control plane; `FixerTenantDirectory`), nunca do claim `organization`, que é só uma pista. Quem participa de uma só organização não precisa
+   eventos do control plane; `FixerTenantDirectory`), nunca do token. Quem participa de uma só organização não precisa
    informar nada; quem participa de várias envia `X-Org-Id` (sem ele: 400). **O cabeçalho só escolhe entre as organizações da própria pessoa; nunca concede
    acesso** (organização que não é dela = 404, idêntico ao inexistente). Token sem organização = 403. O papel da plataforma de cada pessoa
    (`viewer`/`stockist`/`price_manager`) é derivado das permissões de negócio dela (`catalog-platform/platform-roles.ts`).
@@ -89,7 +89,7 @@ A migração `20261012100000_multi_tenant` roda no lugar: todas as linhas existe
 
 O control plane cria, no realm único, uma **Organization** por oficina com `alias` = UUID da organização (por isso o claim carrega exatamente o id que o Fixer usa) e um usuário por membro (`max-gateway/platform/services/control-plane`, módulo `identity`; o realm é preparado por `scripts/keycloak-setup-realm.mjs`).
 
-- **O claim `organization` é só um atalho, nunca a autoridade.** O Keycloak 26.0.8 o coloca no token de quem está em UMA organização (8/8 logins), mas para quem está em VÁRIAS ele aparece de forma **intermitente** (em testes reais, de 3/8 a 7/8 logins, tanto no fluxo de senha quanto no de código de autorização), e só se o login pedir `organization:*` (web: `KEYCLOAK_ORGANIZATIONS=true`). Por isso a **participação** vem do control plane: a cada membro provisionado ele publica `identity.member_ready` (com o `sub` do Keycloak e o papel) e o Fixer grava em `OrgMembership` (com RLS). A API resolve as oficinas de um usuário como **claim ∪ participação**; um token sem claim continua funcionando.
+- **O token não diz a organização.** O Keycloak só autentica: o login pede `openid profile email` e o realm não tem mais escopo nem claim de organização (15/12/2026). As oficinas de uma pessoa vêm só do control plane, pelo diretório (`FixerTenantDirectory`, `/me/organizations`). Pedir `organization:*` no login derruba a entrada com `invalid_scope`. Regra: [INTEGRAR_CONTROL_PLANE.md](https://github.com/max-gateway/platform/blob/main/docs/INTEGRAR_CONTROL_PLANE.md).
 - Quem está em várias oficinas escolhe com `X-Org-Id` (sem o cabeçalho: 400; oficina que não é dele: 403). O cabeçalho só escolhe, nunca concede.
 - O client precisa ter o escopo `organization` como padrão (o script faz isso) e o realm, `organizationsEnabled`. O `infra/dev/realm-fixer-dev.json` já traz os dois para ambientes novos; o realm de dev que já existe no seu Keycloak **não foi alterado**: rode o script (`--realm fixer-dev --web-client fixer-web`) quando quiser.
 
@@ -142,7 +142,6 @@ Duas criações simultâneas no último lugar podem passar uma acima do limite; 
 ## 7. O que NÃO está feito (próximas etapas)
 
 - **Mais capacidades**: só `fixer.users`, `fixer.service_orders_per_month` e `fixer.fiscal` são aplicadas. Capacidade nova entra no `control-plane.manifest.json` e em `plan-limits.service.ts`.
-- **Web**: o login já pede `organization:*` (com `KEYCLOAK_ORGANIZATIONS=true`), mas falta o seletor de organização que envia o `X-Org-Id` para quem participa de mais de uma.
 - **Infra**: Helm/Terraform ainda descrevem o modelo por oficina (que continua válido como `dedicated`); falta o deploy "compartilhado" (um release, N organizações) e a criação dos papéis de banco por secret.
 - **Serviços da plataforma** (`notifications`, `whatsapp`): aceitam `tenant` como texto livre, mas a checagem por `TENANT_SLUG` deles precisa ser relaxada no modo compartilhado.
 - **Integridade referencial entre organizações**: as FKs são por `id` (cuid, não adivinhável) e a RLS impede ler ou escrever o que é de outra organização, mas o banco não impede, por constraint, que uma linha referencie o `id` de outra organização. Um FK composto `(orgId, id)` fecharia isso, ao custo de migrar todas as relações.

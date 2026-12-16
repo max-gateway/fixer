@@ -142,7 +142,6 @@ services:
       KEYCLOAK_REALM: ${KEYCLOAK_REALM}
       KEYCLOAK_WEB_CLIENT_ID: fixer-web
       KEYCLOAK_WEB_CLIENT_SECRET: ${KEYCLOAK_WEB_CLIENT_SECRET:?}
-      KEYCLOAK_ORGANIZATIONS: "true"
       AUTH_SECRET: ${AUTH_SECRET:?}
       # Callback do login: https://<FIXER_HOST>/api/auth/callback/keycloak (precisa estar no redirectUris do client).
       AUTH_URL: https://${FIXER_HOST}

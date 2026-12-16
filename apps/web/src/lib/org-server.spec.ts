@@ -29,14 +29,14 @@ describe('getOrgContext: o Keycloak só autentica, o acesso vem da API', () => {
     expect(await getOrgContext()).toMatchObject({ orgs: [ORG], noAccess: false, active: ORG });
   });
 
-  it('API fora do ar: não conclui "sem acesso" (o claim do token é só pista para o seletor)', async () => {
+  it('API fora do ar: não conclui "sem acesso" nem tira oficina do token', async () => {
     vi.stubGlobal('fetch', async () => {
       throw new Error('fora');
     });
     const { getOrgContext } = await import('./org-server');
     expect(await getOrgContext()).toMatchObject({ orgs: [], noAccess: false });
     current = token(`u-${++n}`, [ORG]);
-    expect(await getOrgContext()).toMatchObject({ orgs: [ORG], noAccess: false });
+    expect(await getOrgContext()).toMatchObject({ orgs: [], noAccess: false });
   });
 
   it('API recusou (5xx): também não conclui "sem acesso"', async () => {

@@ -13,6 +13,10 @@ export const RULES = {
     why: 'permissão, papel ou conta lidos do token: pergunte ao control plane pelo @max-gateway/auth',
     re: new RegExp(String.raw`\b(?:realm_access|resource_access)\b|\bmg_(?:tenant|stores|catalogs)\b|${CREDENTIAL}(?:scope|organization|roles|groups)\b`),
   },
+  'conta-no-login': {
+    why: 'o login não pede organização, papel nem conta ao Keycloak: pergunte ao control plane',
+    re: /\borganization:(?:\*|\$\{)|\bKEYCLOAK_ORGANIZATIONS\b|\bscope['"]?\s*[:=]\s*['"`][^'"`]*\b(?:organization|roles|groups)\b/,
+  },
   'papel-no-codigo': {
     why: 'decisão por nome de papel: confira a permissão do manifesto',
     re: /\b(?:user|principal|member)\??\.roles\??\.(?:includes|some|indexOf|find)\(/,
