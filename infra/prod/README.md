@@ -28,7 +28,6 @@ navegador ─:443─▶ Envoy (SNI fixer.) ─TCP puro─▶ platform_nginx:8443
 | `KEYCLOAK_WEB_CLIENT_ID` | `fixer-web` (realm de dev) | `fixer-web` (client de produção da plataforma) |
 | `DATABASE_URL` / `SYSTEM_DATABASE_URL` | `fixer_app` / `fixer_system` com senha `password` | `fixer_rls` / `fixer_system` com senhas geradas |
 | `DEV_HOST`, `DEFAULT_ORG_ID` | opcionais | **não usar** |
-| `KEYCLOAK_ORGANIZATIONS` | opcional | `true` |
 
 ## Passo a passo
 

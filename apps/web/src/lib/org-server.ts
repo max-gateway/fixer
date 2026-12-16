@@ -1,7 +1,7 @@
 import { cookies } from 'next/headers';
 import { cache } from 'react';
 import { getAccessToken } from '@/auth';
-import { isUuid, ORG_COOKIE, orgIdsFromToken, pickActiveOrg, type ActiveOrg } from './org';
+import { isUuid, ORG_COOKIE, pickActiveOrg, type ActiveOrg } from './org';
 
 export type OrgSummary = { id: string; name: string | null; slug: string | null };
 
@@ -20,8 +20,8 @@ const subOf = (token: string): string | null => {
 
 /**
  * Oficinas em que o usuário ENTRA, perguntando à API (acesso calculado pelo control plane + licença). O Keycloak só autentica: estar logado não
- * diz nada sobre acesso ao Fixer. `fromApi` diz se a resposta é a da API (então lista vazia = SEM ACESSO) ou o recurso de quando a API está fora
- * (o claim do token, só para o seletor; nunca concede nada). Memoizado por usuário por 30 s (e por requisição, via `cache`).
+ * diz nada sobre acesso ao Fixer. `fromApi` diz se a resposta é a da API (então lista vazia = SEM ACESSO); com a API fora a lista fica
+ * vazia e nada é presumido a partir do token. Memoizado por usuário por 30 s (e por requisição, via `cache`).
  */
 const loadOrganizations = cache(async (): Promise<Loaded> => {
   const token = await getAccessToken();
@@ -37,10 +37,9 @@ const loadOrganizations = cache(async (): Promise<Loaded> => {
       return { list, fromApi: true };
     }
   } catch {
-    // API indisponível: o seletor ainda funciona com o que o token traz
+    // API indisponível: segue sem oficina; as telas mostram o erro da própria API
   }
-  // Só para o seletor: o claim é uma pista e nunca concede nada. A API confere a participação a cada chamada (404 se não for da pessoa).
-  return { list: orgIdsFromToken(token).map((id) => ({ id, name: null, slug: null })), fromApi: false };
+  return { list: [], fromApi: false };
 });
 
 /** Oficinas do usuário (ver `loadOrganizations`). */

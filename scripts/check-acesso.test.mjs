@@ -16,8 +16,13 @@ test('acusa decisão por papel, escrita no Keycloak e leitor de token', () => {
   assert.deepEqual(rules("const j = require('jsonwebtoken');"), ['leitor-de-token']);
 });
 
+test('acusa login que pede organização ou papel ao Keycloak', () => {
+  for (const l of ["params: { scope: 'openid profile email organization:*' }", "if (process.env.KEYCLOAK_ORGANIZATIONS === 'true') ok();", "scope: 'openid roles',"])
+    assert.deepEqual(rules(l), ['conta-no-login'], l);
+});
+
 test('não acusa identidade, permissão do control plane nem comentário', () => {
-  for (const l of ['const sub = payload.sub;', "principal.scopes.includes('rocket:admin');", 'const r = role.permissions.includes(key);', '// realm_access não concede nada', ' * lê mg_tenant'])
+  for (const l of ['const sub = payload.sub;', "scope: 'openid profile email',", "const tipo = 'organization.parties.changed.v1';", "principal.scopes.includes('rocket:admin');", 'const r = role.permissions.includes(key);', '// realm_access não concede nada', ' * lê mg_tenant'])
     assert.deepEqual(rules(l), [], l);
 });
 
