@@ -31,7 +31,7 @@ describe.skipIf(!URL)('FixerDirectoryStore (Postgres real)', () => {
     sys.orgMembership.findMany({ where: { orgId }, orderBy: { keycloakId: 'asc' }, select: { keycloakId: true, accountRole: true, status: true, version: true, email: true, access: true } });
   const org = (orgId: string) => ({ orgId, slug: orgId.slice(0, 4), name: `Oficina ${orgId.slice(0, 4)}`, status: 'active' as const, mode: 'full' as const, billingPartyId: P, parties: [], stores: [] });
   const mem = (orgId: string, sub: string, n: number, over: Partial<{ accountRole: string; email: string | null; version: number; permissions: string[] }> = {}) => ({
-    orgId, userId: uid(n), keycloakSub: sub, accountRole: over.accountRole ?? 'member', email: over.email === undefined ? `${sub}@X.com` : over.email,
+    orgId, userId: uid(n), subject: sub, accountRole: over.accountRole ?? 'member', email: over.email === undefined ? `${sub}@X.com` : over.email,
     version: over.version ?? 1, access: fx(over.permissions ?? ['invoices.read']),
   });
 
@@ -57,21 +57,21 @@ describe.skipIf(!URL)('FixerDirectoryStore (Postgres real)', () => {
   });
 
   it('versão menor nunca sobrescreve; igual reaplica (idempotente); o evento sem e-mail mantém o gravado', async () => {
-    await store.applyAccess({ orgId: A, keycloakSub: 'u1', userId: uid(1), email: 'a@x.com', accountRole: 'member', access: fx(['payables.read']), version: 3 });
-    await store.applyAccess({ orgId: A, keycloakSub: 'u1', userId: uid(1), email: null, accountRole: 'member', access: fx(['invoices.read']), version: 2 });
+    await store.applyAccess({ orgId: A, subject: 'u1', userId: uid(1), email: 'a@x.com', accountRole: 'member', access: fx(['payables.read']), version: 3 });
+    await store.applyAccess({ orgId: A, subject: 'u1', userId: uid(1), email: null, accountRole: 'member', access: fx(['invoices.read']), version: 2 });
     expect((await members(A))[0]).toMatchObject({ version: 3, access: fx(['payables.read']), email: 'a@x.com' });
-    await store.applyAccess({ orgId: A, keycloakSub: 'u1', userId: uid(1), email: null, accountRole: 'admin', access: fx(['access.manage']), version: 4 });
+    await store.applyAccess({ orgId: A, subject: 'u1', userId: uid(1), email: null, accountRole: 'admin', access: fx(['access.manage']), version: 4 });
     expect((await members(A))[0]).toMatchObject({ version: 4, accountRole: 'admin', access: fx(['access.manage']), email: 'a@x.com' });
   });
 
   it('desativado fica marcado; o estado anterior chegando atrasado NÃO o reativa; versão maior reativa', async () => {
-    await store.applyAccess({ orgId: A, keycloakSub: 'u1', userId: uid(1), email: 'a@x.com', accountRole: 'member', access: fx(['invoices.read']), version: 4 });
+    await store.applyAccess({ orgId: A, subject: 'u1', userId: uid(1), email: 'a@x.com', accountRole: 'member', access: fx(['invoices.read']), version: 4 });
     await store.removeMember(A, 'u1', 5);
     expect((await members(A))[0]).toMatchObject({ status: 'disabled', version: 5, access: [] });
-    await store.applyAccess({ orgId: A, keycloakSub: 'u1', userId: uid(1), email: null, accountRole: 'member', access: fx(['invoices.read']), version: 5 });
-    await store.applyAccess({ orgId: A, keycloakSub: 'u1', userId: uid(1), email: null, accountRole: 'member', access: fx(['invoices.read']), version: 4 });
+    await store.applyAccess({ orgId: A, subject: 'u1', userId: uid(1), email: null, accountRole: 'member', access: fx(['invoices.read']), version: 5 });
+    await store.applyAccess({ orgId: A, subject: 'u1', userId: uid(1), email: null, accountRole: 'member', access: fx(['invoices.read']), version: 4 });
     expect((await members(A))[0]).toMatchObject({ status: 'disabled', version: 5 });
-    await store.applyAccess({ orgId: A, keycloakSub: 'u1', userId: uid(1), email: null, accountRole: 'member', access: fx(['invoices.read']), version: 6 });
+    await store.applyAccess({ orgId: A, subject: 'u1', userId: uid(1), email: null, accountRole: 'member', access: fx(['invoices.read']), version: 6 });
     expect((await members(A))[0]).toMatchObject({ status: 'active', version: 6 });
   });
 
