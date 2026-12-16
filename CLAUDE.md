@@ -12,7 +12,8 @@ Oficina: ordens de serviço, veículos, clientes, oportunidades. `docs`/`ARCHITE
 control plane para organizações e licença.
 
 ## Regras locais
-- **Keycloak só autentica** (regra do dono, 05/12/2026): o token diz quem é a pessoa; o acesso (conta, loja, papel) vem do control plane pelo diretório. Nunca ler `realm_access`/papel de realm nem pedir papel ou porta de login no Keycloak; quem autentica sem acesso recebe a tela `/sem-acesso` (lista vazia de `/me/organizations`).
+- **Keycloak só autentica** (regra do dono, 05/12/2026): o token diz quem é a pessoa; o acesso (conta, loja, papel) vem do control plane pelo diretório. Nunca ler `realm_access`/papel de realm nem pedir papel ou porta de login no Keycloak; quem autentica sem acesso recebe a tela `/sem-acesso` (lista vazia de `/me/organizations`). Antes de mexer em login, permissão, conta ou loja, leia [INTEGRAR_CONTROL_PLANE.md](https://github.com/max-gateway/platform/blob/main/docs/INTEGRAR_CONTROL_PLANE.md) (§4, produto).
+- `npm run check:acesso` reprova permissão ou papel lido do token, decisão por nome de papel e escrita no Keycloak. Roda no pre-push: ligue uma vez por clone com `git config core.hooksPath .githooks`. Exceção só em `scripts/acesso.config.mjs`, com motivo; a lista só encolhe.
 - `apps/notifications` e `apps/whatsapp` são **cópias legadas**: a fonte está em `platform/services/`. Não editar aqui.
 - `apps/control-plane` é um stub de provisionamento; o control plane de organizações é o da plataforma. Não criar cadastro de organização paralelo.
 - `packages/catalog` × `parts-search`: **a confirmar** o escopo antes de ampliar; preferir o catálogo global.
