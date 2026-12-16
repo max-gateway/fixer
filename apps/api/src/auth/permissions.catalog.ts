@@ -13,7 +13,7 @@ export interface PermissionDef {
   risk?: 'high';
 }
 
-export type PermissionGroup = 'fiscal' | 'invoices' | 'pricing' | 'payables' | 'learning' | 'access' | 'catalog' | 'workforce' | 'marketplace' | 'connections';
+export type PermissionGroup = 'fiscal' | 'invoices' | 'pricing' | 'payables' | 'learning' | 'access' | 'catalog' | 'workforce' | 'marketplace';
 
 /** Namespace do Fixer no control plane. */
 export const FIXER_NAMESPACE = 'fixer';
@@ -30,13 +30,12 @@ export const PERMISSION_GROUPS: readonly { key: PermissionGroup; label: string; 
   { key: 'payables', label: 'Contas a pagar', description: 'Parcelas, lançamentos e pagamentos' },
   { key: 'learning', label: 'Aprendizado', description: 'Tempos de serviço aprendidos com as OS' },
   { key: 'catalog', label: 'Catálogo de peças', description: 'Vínculo das peças da oficina com o catálogo da plataforma' },
-  { key: 'connections', label: 'Conexões', description: 'Contas conectadas da oficina: marketplaces, pagamentos e outros serviços' },
   { key: 'marketplace', label: 'Marketplaces', description: 'Canal da oficina em cada marketplace' },
   { key: 'workforce', label: 'Equipe', description: 'Cadastro de pessoas, vínculos e funções da oficina' },
 ];
 
 /** Permissões que a tela destaca como sensíveis. */
-const HIGH_RISK = new Set(['access.manage', 'fiscal.manage', 'payables.pay', 'marketplace.manage', 'connections.manage', 'workforce.manage']);
+const HIGH_RISK = new Set(['access.manage', 'fiscal.manage', 'payables.pay', 'marketplace.manage', 'workforce.manage']);
 
 interface RawPermission {
   key: string;

@@ -123,13 +123,15 @@
           "key": "connections.read",
           "effect": "read",
           "audience": "customer",
-          "description": "Ver as contas conectadas (marketplaces, pagamentos e outros serviços)"
+          "description": "Ver as contas conectadas (sai: quem decide é o connections, connections:read; remover na próxima versão)",
+          "status": "deprecated"
         },
         {
           "key": "connections.manage",
           "effect": "write",
           "audience": "customer",
-          "description": "Conectar, reautorizar e desconectar contas e escolher os usos de cada uma"
+          "description": "Conectar e desconectar contas (sai: quem decide é o connections, connections:write; remover na próxima versão)",
+          "status": "deprecated"
         },
         {
           "key": "workforce.read",
@@ -166,8 +168,6 @@
             "catalog.link",
             "marketplace.read",
             "marketplace.manage",
-            "connections.read",
-            "connections.manage",
             "workforce.read",
             "workforce.manage"
           ]
