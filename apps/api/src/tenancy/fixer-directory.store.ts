@@ -5,7 +5,7 @@ import type { SystemPrismaService } from '../prisma/system-prisma.service.js';
 /** Estado de acesso de um membro como o control plane o publica (diretório `/v2` ou `identity.member_access.v1`). */
 export interface MemberAccessState {
   orgId: string;
-  keycloakSub: string;
+  subject: string;
   userId: string;
   /** `null` no evento (sem dado pessoal): mantém o e-mail já gravado. */
   email: string | null;
@@ -33,7 +33,7 @@ export class FixerDirectoryStore implements DirectoryStore {
   }
 
   upsertMember(m: DirectoryMember): Promise<void> {
-    return this.applyAccess({ orgId: m.orgId, keycloakSub: m.keycloakSub, userId: m.userId, email: m.email, accountRole: m.accountRole, access: m.access, version: m.version });
+    return this.applyAccess({ orgId: m.orgId, subject: m.subject, userId: m.userId, email: m.email, accountRole: m.accountRole, access: m.access, version: m.version });
   }
 
   /**
@@ -45,7 +45,7 @@ export class FixerDirectoryStore implements DirectoryStore {
     const email = s.email?.toLowerCase() ?? '';
     await this.system.$executeRaw(Prisma.sql`
       INSERT INTO "OrgMembership" ("orgId", "keycloakId", "userId", "email", "accountRole", "access", "status", "version", "updatedAt")
-      VALUES (${s.orgId}::uuid, ${s.keycloakSub}, ${s.userId}::uuid, ${email}, ${s.accountRole}, ${access}::jsonb, 'active', ${s.version}, now())
+      VALUES (${s.orgId}::uuid, ${s.subject}, ${s.userId}::uuid, ${email}, ${s.accountRole}, ${access}::jsonb, 'active', ${s.version}, now())
       ON CONFLICT ("orgId", "keycloakId") DO UPDATE SET
         "userId" = EXCLUDED."userId",
         "email" = CASE WHEN EXCLUDED."email" = '' THEN "OrgMembership"."email" ELSE EXCLUDED."email" END,
@@ -59,9 +59,9 @@ export class FixerDirectoryStore implements DirectoryStore {
   }
 
   /** Membro desativado (evento com `status: disabled`, versão `version`): fica marcado com o acesso vazio, a menos que já haja estado mais novo. */
-  async removeMember(orgId: string, keycloakSub: string, version: number): Promise<void> {
+  async removeMember(orgId: string, subject: string, version: number): Promise<void> {
     await this.system.orgMembership.updateMany({
-      where: { orgId, keycloakId: keycloakSub, version: { lte: version } },
+      where: { orgId, keycloakId: subject, version: { lte: version } },
       data: { status: 'disabled', access: [], version },
     });
   }

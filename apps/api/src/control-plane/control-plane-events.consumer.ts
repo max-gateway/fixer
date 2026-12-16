@@ -17,7 +17,8 @@ const BINDINGS = ['subscription.*.v1', 'entitlements.changed.v1', 'identity.memb
 const Grant = z.object({ stores: z.union([z.literal('*'), z.array(z.string().uuid())]), permissions: z.array(z.string().min(1)) });
 const MemberAccessData = z.object({
   userId: z.string().uuid(),
-  keycloakSub: z.string().min(1).max(128),
+  /** Identificador da pessoa no login (o `sub` do token). */
+  subject: z.string().min(1).max(128),
   version: z.number().int().min(1),
   status: z.enum(['active', 'disabled']),
   accountRole: z.string().min(1),
@@ -129,8 +130,8 @@ export class ControlPlaneEventsConsumer implements OnModuleInit, OnApplicationSh
     if (type === 'identity.member_access') {
       // Contrato fora do schema lança: reprocessa e vai para a DLQ (nunca grava acesso adivinhado).
       const d = MemberAccessData.parse(event.data);
-      if (d.status === 'disabled') await this.directory.removeMember(event.tenantid, d.keycloakSub, d.version);
-      else await this.directory.applyAccess({ orgId: event.tenantid, keycloakSub: d.keycloakSub, userId: d.userId, email: null, accountRole: d.accountRole, access: d.access, version: d.version });
+      if (d.status === 'disabled') await this.directory.removeMember(event.tenantid, d.subject, d.version);
+      else await this.directory.applyAccess({ orgId: event.tenantid, subject: d.subject, userId: d.userId, email: null, accountRole: d.accountRole, access: d.access, version: d.version });
       return 'member';
     }
     if (type === 'organization.parties.changed') {
