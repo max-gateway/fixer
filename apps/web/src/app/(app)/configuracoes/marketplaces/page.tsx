@@ -3,7 +3,7 @@ import { MarketplaceCard } from './marketplace-card';
 
 export const metadata = { title: 'Marketplaces' };
 
-// As permissões (`marketplace.read` e `marketplace.manage`) e o direito do plano são conferidos pela API: sem eles a lista responde com a mensagem pronta e o cartão a mostra.
+// As permissões (`marketplace.read` e `marketplace.manage`) são conferidas pela API: sem elas a lista responde com a mensagem pronta e o cartão a mostra.
 export default function MarketplacesPage() {
   return (
     <section className="space-y-5">
