@@ -46,14 +46,9 @@ function Form({ roles, catalog, seats, onDone }: Omit<Props, 'open' | 'onOpenCha
     setTouched(true);
     if (!EMAIL.test(email.trim()) || roleIds.length === 0) return;
     try {
-      const res = await invite.mutateAsync({ email: email.trim(), name: name.trim() || undefined, roleIds });
-      toast(
-        res.emailSent
-          ? { title: 'Convite enviado', description: `${email.trim()} vai receber o link para definir a senha.` }
-          : res.accountCreated
-            ? { title: 'Acesso criado, mas o e-mail não saiu', description: 'O login não conseguiu enviar o e-mail (verifique o SMTP do Keycloak). Use "Reenviar convite" depois.', tone: 'info', duration: 9000 }
-            : { title: 'Acesso liberado', description: `${email.trim()} já tinha conta: é só entrar com a senha de sempre.` },
-      );
+      await invite.mutateAsync({ email: email.trim(), name: name.trim() || undefined, roleIds });
+      // O login é criado pela plataforma logo depois: quem é novo recebe o e-mail para definir a senha; quem já tem conta entra com a senha de sempre.
+      toast({ title: 'Convite registrado', description: `${email.trim()} recebe o acesso com os papéis escolhidos. Quem ainda não tem login recebe o e-mail para definir a senha.` });
       if (another) {
         setEmail('');
         setName('');

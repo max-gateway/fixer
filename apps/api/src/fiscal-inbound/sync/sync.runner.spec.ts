@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { FakePrisma } from '../../../test/fiscal/fake-prisma.js';
+import { fakeParty } from '../../../test/fiscal/fake-party.js';
 import { makeDistResponse, makeProcNfe, makeResNfe } from '../../../test/fiscal/nfe-xml.js';
 import type { CredentialMaterial } from '../credentials/credential.service.js';
 import { PfxError } from '../credentials/pfx.js';
@@ -44,7 +45,7 @@ function setup(script: (DistResult | Error)[], opts: { material?: () => Promise<
   const source = new ScriptedSource(script);
   const credentials = { openMaterial: opts.material ?? (async () => material()) };
   const manifest = { runPending: vi.fn().mockResolvedValue({ manifested: 0, rejected: 0, ignored: 0, aborted: null }) };
-  const runner = new SyncRunner(db as never, credentials as never, source, manifest as never);
+  const runner = new SyncRunner(db as never, fakeParty(() => db.settings?.cnpj ?? null), credentials as never, source, manifest as never);
   return { db, source, runner, manifest, run: () => runner.runOnce(NOW, () => 0) };
 }
 
@@ -250,12 +251,23 @@ describe('SyncRunner: pré-condições', () => {
     expect(source.calls).toHaveLength(0);
   });
 
-  it('sem CNPJ da empresa: falha com mensagem clara, sem chamar a SEFAZ', async () => {
+  it('sem empresa escolhida: falha com mensagem clara, sem chamar a SEFAZ', async () => {
     const { db, run, source } = setup([]);
     db.settings = { id: 1, cnpj: null };
     const r = await run();
     expect(r.outcome).toBe('RETRY');
-    expect(db.state!.lastError).toMatch(/CNPJ da empresa/);
+    expect(db.state!.lastError).toMatch(/Empresa da oficina/);
+    expect(source.calls).toHaveLength(0);
+  });
+
+  it('control plane fora do ar: falha de transporte (tenta de novo), sem chamar a SEFAZ', async () => {
+    const db = new FakePrisma();
+    const source = new ScriptedSource([]);
+    const party = { current: async () => { throw new Error('control plane inacessível'); } };
+    const runner = new SyncRunner(db as never, party as never, { openMaterial: async () => material() } as never, source, { runPending: vi.fn() } as never);
+    const r = await runner.runOnce(NOW, () => 0);
+    expect(r.outcome).toBe('RETRY');
+    expect(db.state!.lastError).toMatch(/Control plane indisponível/);
     expect(source.calls).toHaveLength(0);
   });
 
@@ -295,6 +307,7 @@ describe('SyncRunner: pré-condições', () => {
     const db = new FakePrisma();
     const runner = new SyncRunner(
       db as never,
+      fakeParty(() => db.settings?.cnpj ?? null),
       { openMaterial: async () => material({ environment: 'PRODUCTION' }) } as never,
       { distribute: spy, manifest: vi.fn() },
       { runPending: vi.fn() } as never,

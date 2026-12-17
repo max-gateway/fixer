@@ -3,13 +3,14 @@ import { CurrentUser, type AuthUser } from '../auth/auth.decorators.js';
 import { RequirePermission } from '../auth/permissions.js';
 import { parse } from '../common/parse.js';
 import { RequireFeature } from '../control-plane/feature.guard.js';
+import { ENTITLEMENT } from '../control-plane/plan-limits.service.js';
 import { CostSettingsSchema, CostsService, ExpenseBodySchema } from './costs.service.js';
 
 /**
  * Despesas e perfil de custos da oficina (docs/specs/custos-e-impostos-ui.md, fase B). Ler exige `pricing.read`; mudar,
  * `pricing.write` (as permissões `costs.*` da spec entram quando o catálogo de permissões for revisto).
  */
-@RequireFeature('fiscal')
+@RequireFeature(ENTITLEMENT.fiscal)
 @Controller('costs')
 export class CostsController {
   constructor(private readonly costs: CostsService) {}

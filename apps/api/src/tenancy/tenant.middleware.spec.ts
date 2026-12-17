@@ -1,4 +1,3 @@
-import { PLATFORM_ROLE_SCOPES } from '@max-gateway/auth';
 import { BadRequestException, ForbiddenException, NotFoundException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import { PortalTenantMiddleware, TenantMiddleware } from './tenant.middleware.js';
@@ -30,45 +29,60 @@ const authWith = (payload: object | Error) => ({
   }),
 });
 
-type Membership = { orgId: string; roles: string[] };
+/** Acesso de uma conta como o `FixerTenantDirectory.accessOf` devolve (já calculado pelo control plane). */
+type Membership = { orgId: string; permissions?: string[]; mode?: 'full' | 'readonly' };
+const ACCEPTS = { fixer: { permissions: [{ key: 'invoices.read', effect: 'read' as const }, { key: 'invoices.reconcile', effect: 'write' as const }] } };
 const directory = (memberships: Record<string, Membership[]>, over: { stores?: string[]; failing?: boolean } = {}) => ({
-  membershipsOf: vi.fn(async (sub: string) => {
+  acceptedNamespaces: () => ACCEPTS,
+  accessOf: vi.fn(async (sub: string) => {
     if (over.failing) throw new Error('db down');
-    return memberships[sub] ?? [];
+    return (memberships[sub] ?? []).map((m) => ({
+      orgId: m.orgId,
+      mode: m.mode ?? 'full',
+      accountRole: 'member',
+      access: [{ namespace: 'fixer', grants: [{ stores: '*' as const, permissions: m.permissions ?? [] }] }],
+    }));
   }),
   storesOf: vi.fn(async (orgId: string) => over.stores ?? [orgId]),
   catalogsOf: vi.fn(async () => ['rocket-autopecas']),
 });
 
 const build = (payload: object | Error, memberships: Record<string, Membership[]> = {}, over = {}) =>
-  new TenantMiddleware(authWith(payload) as never, directory(memberships, over) as never, PLATFORM_ROLE_SCOPES as never);
+  new TenantMiddleware(authWith(payload) as never, directory(memberships, over) as never);
 const call = (mw: TenantMiddleware, headers: Record<string, string | string[]>) => mw.use({ headers } as never, {} as never, vi.fn());
 const bearer = { authorization: 'Bearer t' };
 
 describe('TenantMiddleware (identidade e organização pelo @max-gateway/auth)', () => {
-  it('abre a organização do usuário para o resto da requisição e deixa o Principal na requisição', async () => {
-    const mw = build({ sub: 'u1' }, { u1: [{ orgId: A, roles: ['stockist'] }] });
+  it('abre a organização do usuário para o resto da requisição e deixa o Principal com as permissões do Fixer', async () => {
+    const mw = build({ sub: 'u1' }, { u1: [{ orgId: A, permissions: ['invoices.read', 'invoices.reconcile'] }] });
     const req: Record<string, unknown> = { headers: bearer };
     const { seen } = await run(mw, req);
     expect(seen).toBe(A);
     expect(req.jwt).toMatchObject({ sub: 'u1' });
-    expect(req.principal).toMatchObject({ userId: 'u1', tenantId: A, storeId: A, roles: ['stockist'] });
-    expect((req.principal as { scopes: string[] }).scopes).toContain('offer:write');
+    expect(req.principal).toMatchObject({ userId: 'u1', tenantId: A, storeId: A, accountRole: 'member' });
+    expect((req.principal as { scopes: string[] }).scopes.sort()).toEqual(['invoices.read', 'invoices.reconcile']);
+  });
+
+  it('conta em somente leitura: só as permissões de efeito read (pelo manifesto, não pelo nome)', async () => {
+    const mw = build({ sub: 'u1' }, { u1: [{ orgId: A, mode: 'readonly', permissions: ['invoices.read', 'invoices.reconcile'] }] });
+    const req: Record<string, unknown> = { headers: bearer };
+    await run(mw, req);
+    expect((req.principal as { scopes: string[] }).scopes).toEqual(['invoices.read']);
   });
 
   it('X-Org-Id escolhe entre as organizações do usuário', async () => {
-    const mw = build({ sub: 'u1' }, { u1: [{ orgId: A, roles: [] }, { orgId: B, roles: [] }] });
+    const mw = build({ sub: 'u1' }, { u1: [{ orgId: A, permissions: [] }, { orgId: B, permissions: [] }] });
     expect((await run(mw, { headers: { ...bearer, 'x-org-id': B } })).seen).toBe(B);
     expect((await run(mw, { headers: { ...bearer, 'x-org-id': ` ${B.toUpperCase()} ` } })).seen).toBe(B);
   });
 
   it('várias organizações sem X-Org-Id: 400', async () => {
-    const mw = build({ sub: 'u1' }, { u1: [{ orgId: A, roles: [] }, { orgId: B, roles: [] }] });
+    const mw = build({ sub: 'u1' }, { u1: [{ orgId: A, permissions: [] }, { orgId: B, permissions: [] }] });
     await expect(call(mw, bearer)).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('organização que o usuário não tem: 404 idêntico ao inexistente, e a requisição não segue', async () => {
-    const mw = build({ sub: 'u1' }, { u1: [{ orgId: A, roles: [] }] });
+    const mw = build({ sub: 'u1' }, { u1: [{ orgId: A, permissions: [] }] });
     const next = vi.fn();
     await expect(mw.use({ headers: { ...bearer, 'x-org-id': B } } as never, {} as never, next)).rejects.toBeInstanceOf(NotFoundException);
     expect(next).not.toHaveBeenCalled();
@@ -80,7 +94,7 @@ describe('TenantMiddleware (identidade e organização pelo @max-gateway/auth)',
   });
 
   it('participação de OUTRO usuário não concede nada', async () => {
-    const mw = build({ sub: 'u1' }, { u2: [{ orgId: A, roles: [] }] });
+    const mw = build({ sub: 'u1' }, { u2: [{ orgId: A, permissions: [] }] });
     await expect(call(mw, bearer)).rejects.toBeInstanceOf(ForbiddenException);
   });
 
@@ -89,12 +103,12 @@ describe('TenantMiddleware (identidade e organização pelo @max-gateway/auth)',
   });
 
   it('registro de tenants indisponível: 503, nunca acesso concedido', async () => {
-    const mw = build({ sub: 'u1' }, { u1: [{ orgId: A, roles: [] }] }, { failing: true });
+    const mw = build({ sub: 'u1' }, { u1: [{ orgId: A, permissions: [] }] }, { failing: true });
     await expect(call(mw, bearer)).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
 
   it('cabeçalho X-Org-Id repetido: 400', async () => {
-    const mw = build({ sub: 'u1' }, { u1: [{ orgId: A, roles: [] }] });
+    const mw = build({ sub: 'u1' }, { u1: [{ orgId: A, permissions: [] }] });
     await expect(call(mw, { ...bearer, 'x-org-id': [A, B] })).rejects.toBeInstanceOf(BadRequestException);
   });
 

@@ -31,7 +31,7 @@ export interface OrderReadiness {
 /**
  * Configuração e verificação fiscal (docs/specs/service-catalog.md §4.3 e §4.3.1).
  * Não emite nada: só garante que os dados estejam completos e confirmados pelo contador antes
- * de uma emissão futura. As colunas cnpj/legalName/ufCode de TenantFiscalSettings pertencem ao
+ * de uma emissão futura. A empresa (`partyId`, o titular do control plane) e a UF (`ufCode`) pertencem ao
  * fluxo de credenciais (fiscal-inbound) e nunca são escritas aqui.
  */
 @Injectable()

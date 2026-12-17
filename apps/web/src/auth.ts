@@ -9,6 +9,7 @@ const issuer = () =>
 type Token = {
   accessToken?: string;
   refreshToken?: string;
+  idToken?: string; // não é mais gravado: o id_token inflava o cookie além do buffer do nginx (502 no callback)
   expiresAt?: number; // epoch em segundos
   error?: 'RefreshTokenError';
   [k: string]: unknown;
@@ -46,12 +47,8 @@ export const { handlers, auth, signIn, signOut } = NextAuth(() => ({
       issuer: issuer(),
       clientId: process.env.KEYCLOAK_WEB_CLIENT_ID,
       clientSecret: process.env.KEYCLOAK_WEB_CLIENT_SECRET,
-      // Multi-tenant: o Keycloak só coloca TODAS as organizações do usuário no token se o login pedir `organization:*`
-      // (com o escopo comum, quem participa de mais de uma fica sem o claim). Só liga onde o realm tem o recurso Organizations;
-      // num realm sem ele, pedir o escopo faria o login falhar com invalid_scope.
-      ...(process.env.KEYCLOAK_ORGANIZATIONS === 'true' && {
-        authorization: { params: { scope: 'openid profile email organization:*' } },
-      }),
+      // Sem `authorization.scope`: o padrão (`openid profile email`) basta. O Keycloak só autentica; as oficinas da pessoa vêm do control plane
+      // (`/me/organizations`). Não pedir escopo de organização, papel ou conta aqui.
     }),
   ],
   pages: { signIn: '/login', error: '/login' },

@@ -1,32 +1,38 @@
 // Contrato da API de acessos (apps/api/src/access). Só tipos: nada aqui depende de React ou do Next.
+// A API é cliente do control plane: pessoas, papéis e atribuições vivem lá; `userId` é o id da pessoa no control plane.
 
-export type MemberStatus = 'active' | 'invited' | 'inactive' | 'blocked' | 'unlinked';
+/**
+ * `active`: entrou e tem acesso ao Fixer · `invited`: ainda não criou o login · `unlinked`: está na conta, sem papel no Fixer ·
+ * `inactive`: desativada na conta.
+ */
+export type MemberStatus = 'active' | 'invited' | 'unlinked' | 'inactive';
 
 export type Member = {
-  sub: string;
-  userId: string | null;
+  userId: string;
   name: string;
   email: string;
+  /** Papel na CONTA (owner, admin, member, billing). */
+  accountRole: string;
   status: MemberStatus;
   roleIds: string[];
-  lastSeenAt: string | null;
-  createdAt: string | null;
+  /** `default`: segue o padrão do papel da conta; `explicit`: tem papéis atribuídos no Fixer. */
+  rolesSource: 'default' | 'explicit';
   isSelf: boolean;
   isManager: boolean;
 };
 
-export type DirectoryState = { mode: 'organization' | 'realm' | 'disabled'; status: 'ok' | 'off' | 'error'; message?: string };
-
 export type Seats = { max: number | null; used: number };
 
-export type MembersResponse = { members: Member[]; directory: DirectoryState; seats: Seats };
+export type MembersResponse = { members: Member[]; seats: Seats };
 
 export type Role = {
   id: string;
+  key: string;
   name: string;
   description: string | null;
+  /** Papel de sistema (do manifesto do Fixer): não se edita nem se apaga. */
   isSystem: boolean;
-  createdAt: string;
+  deprecated: boolean;
   permissions: string[];
   memberCount: number;
 };
@@ -37,21 +43,9 @@ export type Catalog = { groups: CatalogGroup[] };
 
 export type Me = { userId: string; permissions: string[] };
 
-export type AuditItem = {
-  id: string;
-  at: string;
-  actorId: string | null;
-  actorName: string | null;
-  action: string;
-  targetType: 'member' | 'role';
-  targetId: string;
-  targetLabel: string | null;
-  detail: Record<string, unknown> | null;
-};
-export type AuditPage = { items: AuditItem[]; nextCursor: string | null };
-
 export type InviteInput = { email: string; name?: string; roleIds: string[] };
-export type InviteResult = { sub: string; userId: string; emailSent: boolean; accountCreated: boolean };
+/** `identity`: situação da criação do login no control plane (`pending` até a pessoa definir a senha). */
+export type InviteResult = { userId: string; identity: string };
 export type RoleInput = { name: string; description?: string | null; permissions: string[] };
 
 /** Tudo que a tela precisa para abrir (buscado no servidor, depois mantido pelo React Query). */

@@ -1,11 +1,13 @@
-import { PLATFORM_ROLE_SCOPES } from '@max-gateway/auth';
 import { Global, Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module.js';
 import { PlatformCatalogConfig } from '../catalog-platform/platform-catalog.config.js';
+import { DirectorySyncService } from './directory-sync.service.js';
+import { FixerDirectoryStore } from './fixer-directory.store.js';
+import { LicenseService } from '../control-plane/license.service.js';
+import { SystemPrismaService } from '../prisma/system-prisma.service.js';
 import { FixerTenantDirectory } from './fixer-tenant-directory.js';
-import { MembershipService } from './membership.service.js';
 import { MeController } from './me.controller.js';
-import { PortalTenantMiddleware, ROLE_SCOPES, TenantMiddleware } from './tenant.middleware.js';
+import { PortalTenantMiddleware, TenantMiddleware } from './tenant.middleware.js';
 import { TenantDirectory } from './tenant-directory.service.js';
 
 @Global()
@@ -14,13 +16,17 @@ import { TenantDirectory } from './tenant-directory.service.js';
   controllers: [MeController],
   providers: [
     TenantDirectory,
-    MembershipService,
+    {
+      provide: FixerDirectoryStore,
+      useFactory: (system: SystemPrismaService, licence: LicenseService) => new FixerDirectoryStore(system, licence),
+      inject: [SystemPrismaService, LicenseService],
+    },
+    DirectorySyncService,
     PlatformCatalogConfig,
     FixerTenantDirectory,
-    { provide: ROLE_SCOPES, useValue: PLATFORM_ROLE_SCOPES },
     TenantMiddleware,
     PortalTenantMiddleware,
   ],
-  exports: [TenantDirectory, MembershipService],
+  exports: [TenantDirectory, DirectorySyncService, FixerTenantDirectory, FixerDirectoryStore],
 })
 export class TenancyModule {}

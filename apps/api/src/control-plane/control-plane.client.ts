@@ -1,42 +1,25 @@
 import { Injectable } from '@nestjs/common';
-import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { ControlPlaneSnapshots, type EntitlementSnapshot } from '@max-gateway/tenancy';
 import { ControlPlaneConfig } from './control-plane.config.js';
+import { FIXER_NAMESPACE } from '../auth/permissions.catalog.js';
 
-export interface LicenseClaims {
-  sub: string; // organização
-  product: string;
-  status: 'trialing' | 'active' | 'past_due' | 'suspended' | 'canceled' | 'expired';
-  mode: 'full' | 'readonly' | 'none';
-  ver: number;
-  trialEndsAt: string | null;
-  readonlyUntil: string | null;
-  ent: Record<string, { kind: string; value: unknown }>;
-  exp: number;
-}
-
-/** Busca o snapshot de licença da organização e o valida pelo JWKS do control plane (assinatura, emissor, validade). */
+/**
+ * Fala com o control plane: o snapshot de licença ASSINADO (validado pelo `@max-gateway/tenancy`: JWKS, emissor, organização, produto, algoritmo) e o
+ * envio de consumo. O Fixer não interpreta claim de licença por conta própria: recebe o modo já calculado pelo control plane e as capacidades do
+ * namespace `fixer` (licença completa: toda capacidade registrada vem, com o valor do plano ou o padrão do manifesto).
+ */
 @Injectable()
 export class ControlPlaneClient {
-  private jwks?: ReturnType<typeof createRemoteJWKSet>;
+  private snapshots?: ControlPlaneSnapshots;
 
   constructor(private readonly cfg: ControlPlaneConfig) {}
 
-  /** `null` quando a organização não tem assinatura neste produto (404). Lança em qualquer outra falha. */
-  async snapshot(orgId: string): Promise<LicenseClaims | null> {
-    const { url, apiKey, product } = this.cfg;
+  /** `null` quando a organização não tem assinatura neste produto (404). Lança em qualquer outra falha (assinatura, rede, contrato). */
+  async snapshot(orgId: string): Promise<EntitlementSnapshot | null> {
+    const { url, apiKey, product, issuer } = this.cfg;
     if (!url || !apiKey) throw new Error('Control plane não configurado');
-    const res = await fetch(`${url}/v1/orgs/${encodeURIComponent(orgId)}/entitlements?product=${encodeURIComponent(product)}`, {
-      headers: { 'x-api-key': apiKey },
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (res.status === 404) return null;
-    if (!res.ok) throw new Error(`Control plane respondeu ${res.status} ao buscar a licença`);
-    const { token } = (await res.json()) as { token: string };
-
-    this.jwks ??= createRemoteJWKSet(new URL(`${url}/.well-known/jwks.json`));
-    const { payload } = await jwtVerify(token, this.jwks, { issuer: this.cfg.issuer, algorithms: ['EdDSA'] });
-    if (payload.sub !== orgId || payload.product !== product) throw new Error('Snapshot de licença de outra organização ou produto');
-    return payload as unknown as LicenseClaims;
+    this.snapshots ??= new ControlPlaneSnapshots({ baseUrl: url, apiKey, issuer, namespaces: [FIXER_NAMESPACE], timeoutMs: 10_000 });
+    return this.snapshots.snapshot(orgId, product);
   }
 
   /**

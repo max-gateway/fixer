@@ -3,6 +3,7 @@ import type { FiscalFieldProvenance, FiscalValueConfidence, FiscalValueSource, P
 import { CNAE_LC116_META, internalModalRatePct, normalizeCnae, serviceItemForCnae } from '@fixer/tax-rules';
 import { z } from 'zod';
 import { CnpjLookupService } from '../cnpj-lookup/cnpj-lookup.service.js';
+import { FiscalPartyService } from '../control-plane/fiscal-party.service.js';
 import { cnpjBase, isValidCnpj, normalizeCnpj } from '../fiscal-inbound/cnpj.js';
 import { CredentialService, type Actor } from '../fiscal-inbound/credentials/credential.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -14,7 +15,7 @@ import { estimateRbt12, estimateWindow } from './rbt12-estimate.js';
 import { conferirSimples } from './simples-conferencia.js';
 
 export const RunAutofillSchema = z.object({
-  /** CNPJ do certificado no envio (pode ser de outra empresa); omitido = atualizar o CNPJ já salvo. */
+  /** CNPJ do certificado no envio (pode ser de outra empresa: vira o titular escolhido); omitido = atualizar a empresa já escolhida. */
   cnpj: z.string().optional(),
 });
 
@@ -83,24 +84,23 @@ export class FiscalAutofillService {
     private readonly prisma: PrismaService,
     private readonly lookup: CnpjLookupService,
     private readonly credentials: CredentialService,
+    private readonly party: FiscalPartyService,
     @Optional() private readonly nfse?: NfseParametrosClient,
     @Optional() private readonly integra?: IntegraContadorClient,
   ) {}
 
   async run(input: z.infer<typeof RunAutofillSchema>, actor: Actor): Promise<AutofillReport> {
     const orgId = TenantContext.require();
-    const before = await this.prisma.tenantFiscalSettings.findUnique({ where: { orgId } });
-    const cnpj = input.cnpj ? normalizeCnpj(input.cnpj) : before?.cnpj;
-    if (!cnpj || !isValidCnpj(cnpj)) throw new BadRequestException(input.cnpj ? 'CNPJ inválido' : 'Envie o certificado ou cadastre o CNPJ antes');
-
-    const reset: ResetKind = !before?.cnpj || before.cnpj === cnpj ? 'NENHUM' : cnpjBase(before.cnpj) === cnpjBase(cnpj) ? 'MUNICIPIO' : 'EMPRESA';
+    const previous = await this.party.current();
+    const requested = input.cnpj ? normalizeCnpj(input.cnpj) : previous?.cnpj;
+    if (!requested || !isValidCnpj(requested)) throw new BadRequestException(input.cnpj ? 'CNPJ inválido' : 'Envie o certificado ou escolha a empresa antes');
     const steps: StepResult[] = [];
     const fields: FieldResult[] = [];
 
     // 1. Consulta de CNPJ. Falhou: segue só com o CNPJ (conveniência, nunca bloqueia o envio do certificado).
     let found: Awaited<ReturnType<CnpjLookupService['lookup']>> | null = null;
     try {
-      found = await this.lookup.lookup(cnpj);
+      found = await this.lookup.lookup(requested);
       steps.push({ step: 'CNPJ_LOOKUP', status: 'OK' });
     } catch (err) {
       this.logger.warn(`Consulta de CNPJ falhou no preenchimento automático: ${(err as Error).message}`);
@@ -109,8 +109,12 @@ export class FiscalAutofillService {
     const uf = found?.endereco?.uf?.toUpperCase() ?? null;
     const legalName = found?.razao_social?.trim().slice(0, 200) || undefined;
     const ufCode = uf ? UF_CODE[uf] : undefined;
-    // Dados cadastrais seguem a Receita (como antes); o guard de troca de raiz com certificado fica no CredentialService.
-    await this.credentials.updateSettings({ cnpj, ...(legalName ? { legalName } : {}), ...(ufCode ? { ufCode } : {}) }, actor);
+    // A empresa é um TITULAR do control plane: o do certificado é escolhido (e cadastrado na conta com a razão social da Receita, se ela ainda não o tem).
+    // Razão social e documento ficam lá; a regra de troca de raiz com certificado enviado fica no FiscalPartyService.
+    const party = input.cnpj ? await this.party.bindDocument(requested, legalName) : previous!;
+    const cnpj = party.cnpj;
+    const reset: ResetKind = !previous || previous.cnpj === cnpj ? 'NENHUM' : cnpjBase(previous.cnpj) === cnpjBase(cnpj) ? 'MUNICIPIO' : 'EMPRESA';
+    if (ufCode) await this.prisma.tenantFiscalSettings.upsert({ where: { orgId }, create: { orgId, ufCode }, update: { ufCode } });
 
     if (reset !== 'NENHUM') await this.resetFor(orgId, reset);
     const current = (await this.prisma.tenantFiscalSettings.findUnique({ where: { orgId } }))!;
@@ -121,7 +125,8 @@ export class FiscalAutofillService {
     const apply: Apply = (field, currentValue, next, w) => {
       const r = decide(field, currentValue, next, provs.get(field));
       fields.push({ ...r, ...(r.outcome === 'PREENCHIDO' || r.outcome === 'IGUAL' ? { source: w.source, confidence: w.confidence } : {}) });
-      if (r.outcome === 'PREENCHIDO') (data as Record<string, unknown>)[field] = next;
+      // A RBT12 mora no perfil de imposto (profileWrite), não em TenantFiscalSettings.
+      if (r.outcome === 'PREENCHIDO' && field !== 'rbt12') (data as Record<string, unknown>)[field] = next;
       if (r.outcome === 'PREENCHIDO' || (r.outcome === 'IGUAL' && provs.get(field)?.source !== 'MANUAL')) writes.push({ field, ...w });
       return r;
     };

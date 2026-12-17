@@ -5,8 +5,8 @@ import { useMemo, useState } from 'react';
 import { UserAvatar } from '@/components/nav/user-avatar';
 import { Input, Select } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
-import { countByStatus, filterMembers, relative, STATUS_META, STATUS_ORDER, type MemberFilter } from '../model';
-import type { Catalog, DirectoryState, Member, Role } from '../types';
+import { ACCOUNT_ROLE_LABEL, countByStatus, filterMembers, STATUS_META, STATUS_ORDER, type MemberFilter } from '../model';
+import type { Catalog, Member, Role } from '../types';
 import { EmptyState, ManagerMark, RoleChip, StatusPill } from './bits';
 import { MemberSheet } from './member-sheet';
 
@@ -17,15 +17,14 @@ type Props = {
   filter: MemberFilter;
   onFilter: (f: MemberFilter) => void;
   canManage: boolean;
-  directory: DirectoryState;
 };
 
-export function MembersPanel({ members, roles, catalog, filter, onFilter, canManage, directory }: Props) {
-  const [openSub, setOpenSub] = useState<string | null>(null);
+export function MembersPanel({ members, roles, catalog, filter, onFilter, canManage }: Props) {
+  const [openId, setOpenId] = useState<string | null>(null);
   const visible = useMemo(() => filterMembers(members, filter), [members, filter]);
   const counts = useMemo(() => countByStatus(members), [members]);
   const rolesById = useMemo(() => new Map(roles.map((r) => [r.id, r])), [roles]);
-  const open = members.find((m) => m.sub === openSub) ?? null;
+  const open = members.find((m) => m.userId === openId) ?? null;
   const filtered = filter.q || filter.status !== 'all' || filter.roleId !== 'all';
 
   return (
@@ -74,18 +73,18 @@ export function MembersPanel({ members, roles, catalog, filter, onFilter, canMan
       <div className="overflow-hidden rounded-xl border bg-card shadow-xs">
         {visible.length === 0 ? (
           <EmptyState icon={<UserRoundSearch />} title={filtered ? 'Ninguém com esses filtros' : 'Ninguém por aqui ainda'}>
-            {filtered ? 'Tente outra busca ou limpe os filtros.' : canManage && directory.status === 'ok' ? 'Convide a equipe da oficina pelo botão "Convidar pessoa".' : null}
+            {filtered ? 'Tente outra busca ou limpe os filtros.' : canManage ? 'Convide a equipe da oficina pelo botão "Convidar pessoa".' : null}
           </EmptyState>
         ) : (
           <ul className="divide-y">
             {visible.map((m, i) => (
-              <li key={m.sub} className="animate-rise" style={{ animationDelay: `${Math.min(i, 12) * 18}ms` }}>
+              <li key={m.userId} className="animate-rise" style={{ animationDelay: `${Math.min(i, 12) * 18}ms` }}>
                 <button
                   type="button"
-                  onClick={() => setOpenSub(m.sub)}
+                  onClick={() => setOpenId(m.userId)}
                   className="group flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none sm:gap-4"
                 >
-                  <UserAvatar name={m.name} className={cn('size-10 text-sm', (m.status === 'inactive' || m.status === 'blocked') && 'opacity-50 grayscale')} />
+                  <UserAvatar name={m.name} className={cn('size-10 text-sm', m.status === 'inactive' && 'opacity-50 grayscale')} />
                   <div className="min-w-0 flex-1">
                     <p className="flex items-center gap-1.5 truncate font-medium">
                       <span className="truncate">{m.name}</span>
@@ -107,8 +106,8 @@ export function MembersPanel({ members, roles, catalog, filter, onFilter, canMan
                   </div>
                   <div className="hidden w-32 shrink-0 flex-col items-end gap-1 sm:flex">
                     <StatusPill status={m.status} />
-                    <span className="text-xs text-muted-foreground" title={m.lastSeenAt ? new Date(m.lastSeenAt).toLocaleString('pt-BR') : undefined}>
-                      {m.lastSeenAt ? `visto ${relative(m.lastSeenAt)}` : m.status === 'unlinked' ? 'no diretório' : 'nunca entrou'}
+                    <span className="text-xs text-muted-foreground" title="Papel na conta">
+                      {ACCOUNT_ROLE_LABEL[m.accountRole] ?? m.accountRole}
                     </span>
                   </div>
                   <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
@@ -119,7 +118,7 @@ export function MembersPanel({ members, roles, catalog, filter, onFilter, canMan
         )}
       </div>
 
-      <MemberSheet member={open} roles={roles} catalog={catalog} canManage={canManage} onClose={() => setOpenSub(null)} />
+      <MemberSheet member={open} roles={roles} catalog={catalog} canManage={canManage} onClose={() => setOpenId(null)} />
     </div>
   );
 }

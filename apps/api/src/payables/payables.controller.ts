@@ -4,6 +4,7 @@ import { CurrentUser, type AuthUser } from '../auth/auth.decorators.js';
 import { RequirePermission } from '../auth/permissions.js';
 import { parse } from '../common/parse.js';
 import { RequireFeature } from '../control-plane/feature.guard.js';
+import { ENTITLEMENT } from '../control-plane/plan-limits.service.js';
 import { todayIso } from './dates.js';
 import {
   BulkSchema,
@@ -18,7 +19,7 @@ import {
 } from './payables.service.js';
 
 /** Contas a pagar: parcelas das notas de compra (geradas dos XMLs) e lançamentos manuais. */
-@RequireFeature('fiscal')
+@RequireFeature(ENTITLEMENT.fiscal)
 @Controller('payables')
 export class PayablesController {
   constructor(private readonly payables: PayablesService) {}
@@ -39,7 +40,7 @@ export class PayablesController {
   @Get('access')
   @RequirePermission('payables.read')
   access(@CurrentUser() user: AuthUser) {
-    return this.payables.access(user.id);
+    return this.payables.access(user.permissions);
   }
 
   @Get('forecast')

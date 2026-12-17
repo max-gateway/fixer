@@ -292,10 +292,8 @@ export class PayablesService {
   }
 
   /** O que o usuário pode fazer aqui, para a tela esconder botões que a API recusaria. */
-  async access(userId: string) {
-    const has = async (key: string) => (await this.prisma.rolePermission.count({ where: { permission: { key }, role: { users: { some: { userId } } } } })) > 0;
-    const [manage, pay] = await Promise.all([has('payables.manage'), has('payables.pay')]);
-    return { manage, pay };
+  access(permissions: readonly string[]) {
+    return { manage: permissions.includes('payables.manage'), pay: permissions.includes('payables.pay') };
   }
 
   parseBarcode(code: string) {

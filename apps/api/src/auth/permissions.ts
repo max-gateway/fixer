@@ -3,7 +3,7 @@ import { SetMetadata } from '@nestjs/common';
 export const REQUIRED_PERMISSION = 'requiredPermission';
 
 /**
- * Exige que o usuário tenha a permissão (`Permission.key`) por algum de seus papéis. Opt-in por rota;
- * o `PermissionGuard` falha fechado: sem papel com a permissão, 403.
+ * Exige a permissão do manifesto do Fixer (`control-plane.manifest.json`), calculada pelo control plane para a pessoa nesta conta. Opt-in por rota;
+ * o `PermissionGuard` falha fechado: sem a permissão, 403.
  */
 export const RequirePermission = (key: string) => SetMetadata(REQUIRED_PERMISSION, key);

@@ -4,12 +4,13 @@ import { CurrentUser, type AuthUser } from '../auth/auth.decorators.js';
 import { RequirePermission } from '../auth/permissions.js';
 import { parse } from '../common/parse.js';
 import { RequireFeature } from '../control-plane/feature.guard.js';
+import { ENTITLEMENT } from '../control-plane/plan-limits.service.js';
 import { z } from 'zod';
 import { FiscalAutofillService, RunAutofillSchema } from './fiscal-autofill.service.js';
 
 const ConsentSchema = z.object({ enabled: z.boolean() });
 
-@RequireFeature('fiscal')
+@RequireFeature(ENTITLEMENT.fiscal)
 @Controller('fiscal/autofill')
 export class FiscalAutofillController {
   constructor(private readonly autofill: FiscalAutofillService) {}

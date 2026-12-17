@@ -1,7 +1,9 @@
 import { Test } from '@nestjs/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FakePrisma, type Row } from '../../../test/fiscal/fake-prisma.js';
+import { fakeParty } from '../../../test/fiscal/fake-party.js';
 import { makeProcNfe, makeResNfe, makeAccessKey } from '../../../test/fiscal/nfe-xml.js';
+import { FiscalPartyService } from '../../control-plane/fiscal-party.service.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { CredentialService, KEY_PROVIDER } from '../credentials/credential.service.js';
 import { FISCAL_CONFIG } from '../fiscal.config.js';
@@ -61,7 +63,7 @@ describe('toDistDocument', () => {
 });
 
 describe('GatewayConsumer', () => {
-  const build = (db: Prisma, gw: GatewayClient) => new GatewayConsumer(db as never, gw, cfg);
+  const build = (db: Prisma, gw: GatewayClient) => new GatewayConsumer(db as never, fakeParty(() => db.settings?.cnpj ?? null), gw, cfg);
 
   it('puxa o lote, grava as notas, avança o NSU e só depois confirma (ack)', async () => {
     const db = new Prisma();
@@ -198,7 +200,7 @@ describe('CredentialService em modo gateway: upload = UMA chamada de cadastro', 
     const upserts: Record<string, unknown>[] = [];
     const audits: unknown[] = [];
     const prisma = {
-      tenantFiscalSettings: { findUnique: async () => ({ cnpj: '67278239000107', legalName: 'MAX ESHOP', ufCode: 26 }) },
+      tenantFiscalSettings: { findUnique: async () => ({ ufCode: 26 }) },
       fiscalSyncState: { findUnique: async () => (opts.lastNsu === undefined ? null : { lastNsu: opts.lastNsu }), upsert: async () => ({}) },
       fiscalCredential: { upsert: async (a: { create: Record<string, unknown> }) => void upserts.push(a.create) },
       fiscalAuditLog: { create: async (a: unknown) => void audits.push(a) },
@@ -206,7 +208,7 @@ describe('CredentialService em modo gateway: upload = UMA chamada de cadastro', 
     };
     const register = vi.fn().mockResolvedValue(opts.reply ?? { credential: gwCred, changed: { credential: true, resumed: false } });
     const inspect = vi.fn().mockResolvedValue({ subject: gwCred.subject, certCnpj: opts.certCnpj ?? '67278239000107' });
-    const svc = new CredentialService(prisma as never, { available: false } as never, { register, inspect } as unknown as GatewayClient);
+    const svc = new CredentialService(prisma as never, fakeParty(() => '67278239000107', 'MAX ESHOP'), { available: false } as never, { register, inspect } as unknown as GatewayClient);
     return { svc, register, upserts, audits };
   }
 
@@ -282,10 +284,10 @@ describe('CredentialService em modo gateway: upload = UMA chamada de cadastro', 
       };
       const prisma = {
         $transaction: (fn: (t: typeof tx) => unknown) => fn(tx),
-        tenantFiscalSettings: { findUnique: async () => ({ cnpj: '67278239000107' }) },
+        tenantFiscalSettings: { findUnique: async () => ({ ufCode: null }) },
         fiscalAuditLog: { create: async () => ({}) },
       };
-      const svc = new CredentialService(prisma as never, { available: false } as never, { deleteCredential } as unknown as GatewayClient);
+      const svc = new CredentialService(prisma as never, fakeParty(() => '67278239000107'), { available: false } as never, { deleteCredential } as unknown as GatewayClient);
       return { svc, deleted, wiped };
     };
 
@@ -326,6 +328,7 @@ describe('injeção do GatewayClient (DI real do Nest)', () => {
   const client = { marker: 'gateway' } as unknown as GatewayClient;
   const base = [
     { provide: PrismaService, useValue: {} },
+    { provide: FiscalPartyService, useValue: fakeParty(() => null) },
     { provide: KEY_PROVIDER, useValue: { available: false } },
     { provide: FISCAL_CONFIG, useValue: { syncEnabled: true, tickMs: 10 } },
     { provide: DFE_SOURCE, useValue: {} },
@@ -344,7 +347,7 @@ describe('injeção do GatewayClient (DI real do Nest)', () => {
 
   it('CredentialService também recebe o cliente', async () => {
     const mod = await Test.createTestingModule({
-      providers: [{ provide: PrismaService, useValue: {} }, { provide: KEY_PROVIDER, useValue: { available: false } }, CredentialService, { provide: GatewayClient, useValue: client }],
+      providers: [{ provide: PrismaService, useValue: {} }, { provide: FiscalPartyService, useValue: fakeParty(() => null) }, { provide: KEY_PROVIDER, useValue: { available: false } }, CredentialService, { provide: GatewayClient, useValue: client }],
     }).compile();
     expect((mod.get(CredentialService) as unknown as { gateway: unknown }).gateway).toBe(client);
   });

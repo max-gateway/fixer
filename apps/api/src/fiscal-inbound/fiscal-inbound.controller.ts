@@ -2,13 +2,14 @@ import { Body, Controller, Delete, Get, Patch, Post, Put, Req } from '@nestjs/co
 import type { Request } from 'express';
 import { CurrentUser, type AuthUser } from '../auth/auth.decorators.js';
 import { RequireFeature } from '../control-plane/feature.guard.js';
+import { ENTITLEMENT } from '../control-plane/plan-limits.service.js';
 import { RequirePermission } from '../auth/permissions.js';
 import { parse } from '../common/parse.js';
-import { CredentialService, FlagsSchema, InspectCredentialSchema, SettingsSchema, UploadCredentialSchema } from './credentials/credential.service.js';
+import { CredentialService, CompanySchema, FlagsSchema, InspectCredentialSchema, UploadCredentialSchema } from './credentials/credential.service.js';
 
 const actor = (user: AuthUser, req: Request) => ({ id: user.id, ip: req.ip });
 
-@RequireFeature('fiscal')
+@RequireFeature(ENTITLEMENT.fiscal)
 @Controller('fiscal')
 export class FiscalInboundController {
   constructor(private readonly credentials: CredentialService) {}
@@ -30,8 +31,8 @@ export class FiscalInboundController {
   }
 
   /**
-   * Dados da empresa para a importação de NF-e (CNPJ, razão social, UF). Rota própria (`company`) porque
-   * `fiscal/settings` pertence ao módulo fiscal-settings (NFS-e/preço por hora), que nunca escreve estas colunas.
+   * Empresa da oficina para a importação de NF-e: o titular escolhido (CNPJ e razão social do control plane) e a UF. `PUT` escolhe o titular
+   * (`{ partyId }`). Rota própria (`company`) porque `fiscal/settings` pertence ao módulo fiscal-settings (NFS-e/preço por hora).
    */
   @Get('company')
   @RequirePermission('invoices.read')
@@ -41,8 +42,8 @@ export class FiscalInboundController {
 
   @Put('company')
   @RequirePermission('fiscal.manage')
-  updateSettings(@Body() body: unknown, @CurrentUser() user: AuthUser, @Req() req: Request) {
-    return this.credentials.updateSettings(parse(SettingsSchema, body), actor(user, req));
+  selectCompany(@Body() body: unknown, @CurrentUser() user: AuthUser, @Req() req: Request) {
+    return this.credentials.selectCompany(parse(CompanySchema, body), actor(user, req));
   }
 
   @Post('credentials/inspect')

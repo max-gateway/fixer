@@ -1,9 +1,10 @@
 import { TEST_ORG } from '../../../test/setup.js';
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import { fakeParty } from '../../../test/fiscal/fake-party.js';
 import { makePfx } from '../../../test/fiscal/make-pfx.js';
 import { EnvKeyProvider } from '../crypto/key-provider.js';
-import { CredentialService, FlagsSchema, SettingsSchema, UploadCredentialSchema } from './credential.service.js';
+import { CompanySchema, CredentialService, FlagsSchema, UploadCredentialSchema } from './credential.service.js';
 
 const actor = { id: 'u1', ip: '10.0.0.1' };
 const TENANT_CNPJ = '12ABC34501DE35';
@@ -58,7 +59,7 @@ function setup(opts: { settings?: { cnpj: string | null } | null; keyProvider?: 
     },
     fiscalAuditLog: { create: vi.fn(async ({ data }: any) => db.audits.push(data)) },
   };
-  const service = new CredentialService(prisma as never, opts.keyProvider ?? keys());
+  const service = new CredentialService(prisma as never, fakeParty(() => db.settings?.cnpj ?? null), opts.keyProvider ?? keys());
   return { service, db, prisma, tx };
 }
 
@@ -106,8 +107,8 @@ describe('CredentialService.upload', () => {
 
   it.each([
     ['chave de criptografia ausente', () => setup({ keyProvider: EnvKeyProvider.fromEnv({}) as never }), /não configurada/, 503],
-    ['CNPJ da empresa não cadastrado', () => setup({ settings: null }), /Cadastre o CNPJ/, 400],
-    ['CNPJ da empresa sem valor', () => setup({ settings: { cnpj: null } }), /Cadastre o CNPJ/, 400],
+    ['empresa não escolhida', () => setup({ settings: null }), /Escolha a empresa/, 400],
+    ['titular sem CNPJ', () => setup({ settings: { cnpj: null } }), /Escolha a empresa/, 400],
   ])('recusa: %s', async (_name, build, message, status) => {
     const { pfx, password } = makePfx({ cnpj: TENANT_CNPJ });
     const { service, db } = build();
@@ -182,25 +183,17 @@ describe('CredentialService.status', () => {
   });
 });
 
-describe('CredentialService.updateSettings', () => {
-  it('trocar a raiz do CNPJ com certificado enviado exige remover antes', async () => {
+describe('CredentialService.selectCompany', () => {
+  it('escolhe o titular pelo FiscalPartyService (regras lá) e audita só o id do titular', async () => {
     const { service, db } = setup();
-    db.credential = { id: 1 };
-    await expect(service.updateSettings(SettingsSchema.parse({ cnpj: '11222333000181' }), actor)).rejects.toMatchObject({ status: 409 });
+    const out = await service.selectCompany(CompanySchema.parse({ partyId: '0b7c1e2a-3d4f-4a5b-8c6d-7e8f9a0b1c2d' }), actor);
+    expect(out).toMatchObject({ cnpj: TENANT_CNPJ, legalName: 'OFICINA TESTE LTDA' });
+    expect(db.audits.at(-1)).toMatchObject({ action: 'settings.update', detail: { partyId: '0b7c1e2a-3d4f-4a5b-8c6d-7e8f9a0b1c2d' } });
   });
 
-  it('mesma raiz (outra filial) ou sem certificado passa', async () => {
-    const { service, db } = setup();
-    db.credential = { id: 1 };
-    await expect(service.updateSettings(SettingsSchema.parse({ cnpj: '12.abc.345/0001-17'.replace('0001-17', '01de-35') }), actor)).resolves.toBeTruthy();
-    db.credential = null;
-    await expect(service.updateSettings(SettingsSchema.parse({ cnpj: '11222333000181' }), actor)).resolves.toBeTruthy();
-  });
-
-  it('valida o CNPJ e normaliza a máscara', () => {
-    expect(SettingsSchema.parse({ cnpj: '11.222.333/0001-81' }).cnpj).toBe('11222333000181');
-    expect(() => SettingsSchema.parse({ cnpj: '11.222.333/0001-82' })).toThrow(/CNPJ inválido/);
-    expect(() => SettingsSchema.parse({ cnpj: '11222333000181', ufCode: 99 })).toThrow();
+  it('o corpo é só o id do titular: CNPJ e razão social não entram pelo Fixer', () => {
+    expect(() => CompanySchema.parse({ cnpj: '11222333000181' })).toThrow();
+    expect(() => CompanySchema.parse({ partyId: 'x' })).toThrow();
   });
 });
 

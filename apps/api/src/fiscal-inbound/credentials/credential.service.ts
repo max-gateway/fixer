@@ -1,8 +1,9 @@
 import { TenantContext } from '../../tenancy/tenant-context.js';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { z } from 'zod';
+import { FiscalPartyService } from '../../control-plane/fiscal-party.service.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
-import { cnpjBase, isValidCnpj, normalizeCnpj } from '../cnpj.js';
+import { cnpjBase } from '../cnpj.js';
 import { type KeyProvider } from '../crypto/key-provider.js';
 import { open, seal } from '../crypto/secret-box.js';
 import { GatewayClient, GatewayError } from '../gateway/gateway.client.js';
@@ -19,14 +20,8 @@ const MAX_PFX_BYTES = 256 * 1024;
 /** O que `remove` apaga além do certificado (vai para a auditoria). */
 const WIPED_ON_REMOVE = ['pricingRule', 'tenantTaxProfile', 'taxTableReview', 'fiscalFieldProvenance', 'tenantFiscalSettings'];
 
-export const SettingsSchema = z.object({
-  cnpj: z
-    .string()
-    .transform(normalizeCnpj)
-    .refine(isValidCnpj, 'CNPJ inválido'),
-  legalName: z.string().trim().min(1).max(200).optional(),
-  ufCode: z.number().int().min(11).max(53).optional(),
-});
+/** Escolha da empresa da oficina: um titular EMPRESA ativo da conta no control plane (CNPJ e razão social vêm dele). */
+export const CompanySchema = z.object({ partyId: z.string().uuid() }).strict();
 
 export const UploadCredentialSchema = z.object({
   pfxBase64: z.string().min(1, 'Envie o arquivo .pfx em base64'),
@@ -69,6 +64,7 @@ export interface CredentialMaterial extends ParsedPfx {
 export class CredentialService {
   constructor(
     private readonly prisma: PrismaService,
+    private readonly party: FiscalPartyService,
     @Inject(KEY_PROVIDER) private readonly keys: KeyProvider,
     /** Presente só no modo gateway: o certificado vive no `dfe-gateway` e aqui fica apenas um espelho para a tela. */
     @Optional() @Inject(GatewayClient) private readonly gateway?: GatewayClient,
@@ -87,30 +83,23 @@ export class CredentialService {
     }
   }
 
-  getSettings() {
-    return this.prisma.tenantFiscalSettings.findUnique({
-      where: { orgId: TenantContext.require() },
-      select: { cnpj: true, legalName: true, ufCode: true },
-    });
+  /**
+   * Empresa da oficina para a importação de NF-e: o titular escolhido (CNPJ e razão social lidos no control plane) e a UF. `null` = nenhuma empresa
+   * escolhida ainda.
+   */
+  async getSettings(): Promise<{ partyId: string; cnpj: string; legalName: string; ufCode: number | null } | null> {
+    const [party, s] = await Promise.all([
+      this.party.current(),
+      this.prisma.tenantFiscalSettings.findUnique({ where: { orgId: TenantContext.require() }, select: { ufCode: true } }),
+    ]);
+    return party ? { partyId: party.partyId, cnpj: party.cnpj, legalName: party.legalName, ufCode: s?.ufCode ?? null } : null;
   }
 
-  /** Trocar a raiz do CNPJ com certificado já enviado quebraria a validação do WS (rejeição 593): exige remover antes. */
-  async updateSettings(input: z.infer<typeof SettingsSchema>, actor: Actor) {
-    const current = await this.prisma.tenantFiscalSettings.findUnique({ where: { orgId: TenantContext.require() }, select: { cnpj: true } });
-    if (current?.cnpj && cnpjBase(current.cnpj) !== cnpjBase(input.cnpj)) {
-      const hasCredential = await this.prisma.fiscalCredential.count();
-      if (hasCredential > 0) {
-        throw new ConflictException('Remova o certificado antes de trocar a raiz do CNPJ');
-      }
-    }
-    const saved = await this.prisma.tenantFiscalSettings.upsert({
-      where: { orgId: TenantContext.require() },
-      create: { orgId: TenantContext.require(), ...input },
-      update: input,
-      select: { cnpj: true, legalName: true, ufCode: true },
-    });
-    await this.audit(actor, 'settings.update', { cnpj: input.cnpj });
-    return saved;
+  /** Escolhe a empresa (titular da conta). Trocar a raiz do CNPJ com certificado já enviado quebraria a validação do WS (rejeição 593): exige remover antes. */
+  async selectCompany(input: z.infer<typeof CompanySchema>, actor: Actor) {
+    const party = await this.party.select(input.partyId);
+    await this.audit(actor, 'settings.update', { partyId: party.partyId });
+    return this.getSettings();
   }
 
   async status() {
@@ -180,8 +169,7 @@ export class CredentialService {
   async upload(input: z.infer<typeof UploadCredentialSchema>, actor: Actor) {
     if (this.gateway) return this.uploadViaGateway(input, actor);
     this.requireKeys();
-    const settings = await this.getSettings();
-    if (!settings?.cnpj) throw new BadRequestException('Cadastre o CNPJ da empresa antes de enviar o certificado');
+    const settings = await this.requireCompany();
 
     const pfx = Buffer.from(input.pfxBase64, 'base64');
     if (pfx.length === 0 || pfx.length > MAX_PFX_BYTES) throw new BadRequestException('Arquivo .pfx inválido ou grande demais');
@@ -260,6 +248,13 @@ export class CredentialService {
     await tx.tenantFiscalSettings.deleteMany({ where });
   }
 
+  /** A empresa escolhida, ou 400 (o certificado é da empresa: sem ela não há o que conferir). */
+  private async requireCompany() {
+    const settings = await this.getSettings();
+    if (!settings) throw new BadRequestException('Escolha a empresa da oficina (titular da conta) antes de enviar o certificado');
+    return settings;
+  }
+
   // --- modo gateway -----------------------------------------------------------------------------------------
 
   /**
@@ -268,8 +263,7 @@ export class CredentialService {
    * (`keyId = 'gateway'`). Reenvio (renovação) preserva NSU e flags dos dois lados.
    */
   private async uploadViaGateway(input: z.infer<typeof UploadCredentialSchema>, actor: Actor) {
-    const settings = await this.getSettings();
-    if (!settings?.cnpj) throw new BadRequestException('Cadastre o CNPJ da empresa antes de enviar o certificado');
+    const settings = await this.requireCompany();
     const cnpj = settings.cnpj;
     const who = actor.id;
 
@@ -286,7 +280,7 @@ export class CredentialService {
       g.register(
         cnpj,
         {
-          legalName: settings.legalName ?? undefined,
+          legalName: settings.legalName,
           ufCode: settings.ufCode ?? undefined,
           credential: input,
           ...(existing && existing.lastNsu > 0n ? { resumeFromNsu: existing.lastNsu.toString() } : {}),
@@ -321,9 +315,8 @@ export class CredentialService {
 
   private async updateFlagsViaGateway(input: z.infer<typeof FlagsSchema>, actor: Actor) {
     const cred = await this.prisma.fiscalCredential.findUnique({ where: { orgId: TenantContext.require() }, select: { orgId: true } });
-    const settings = await this.getSettings();
-    if (!cred || !settings?.cnpj) throw new NotFoundException('Nenhum certificado cadastrado');
-    const cnpj = settings.cnpj;
+    if (!cred) throw new NotFoundException('Nenhum certificado cadastrado');
+    const cnpj = (await this.requireCompany()).cnpj;
 
     const remote = { enabled: input.enabled, autoManifest: input.autoManifest, acknowledgeManifestDuty: input.acknowledgeManifestDuty };
     const data: Record<string, unknown> = {};
@@ -343,7 +336,7 @@ export class CredentialService {
 
   private async removeViaGateway(actor: Actor) {
     const settings = await this.getSettings();
-    if (!settings?.cnpj) throw new NotFoundException('Nenhum certificado cadastrado');
+    if (!settings) throw new NotFoundException('Nenhum certificado cadastrado');
     const cnpj = settings.cnpj;
     try {
       await this.viaGateway((g) => g.deleteCredential(cnpj, actor.id));

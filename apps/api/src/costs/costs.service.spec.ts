@@ -1,6 +1,7 @@
 import { HttpException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma } from '@fixer/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { fakeParty } from '../../test/fiscal/fake-party.js';
 import { CostEngineClient, CostEngineConfig } from './cost-engine.client.js';
 import { CostsService } from './costs.service.js';
 import { closedMonths } from './sync.js';
@@ -9,7 +10,8 @@ import { closedMonths } from './sync.js';
 function fakePrisma(o: { cnpj: string | null; orders?: unknown[]; payables?: unknown[] }) {
   let settings: Record<string, unknown> | null = null;
   return {
-    tenantFiscalSettings: { findFirst: async () => (o.cnpj ? { cnpj: o.cnpj, legalName: 'Oficina Teste Ltda' } : null) },
+    /** CNPJ do titular escolhido (o CostsService o lê pelo FiscalPartyService, não do banco). */
+    cnpj: o.cnpj,
     costSettings: {
       findFirst: async () => settings,
       create: async ({ data }: { data: Record<string, unknown> }) => (settings = { orgId: 'org', templateApplied: false, ...data }),
@@ -27,7 +29,7 @@ function service(prisma: unknown, env: { url?: string; key?: string }) {
   const cfg = new CostEngineConfig();
   process.env.COST_ENGINE_URL = prev.url;
   process.env.COST_ENGINE_API_KEY = prev.key;
-  return new CostsService(prisma as never, new CostEngineClient(cfg));
+  return new CostsService(prisma as never, new CostEngineClient(cfg), fakeParty(() => (prisma as { cnpj: string | null }).cnpj, 'Oficina Teste Ltda'));
 }
 
 describe('CostsService sem motor configurado', () => {

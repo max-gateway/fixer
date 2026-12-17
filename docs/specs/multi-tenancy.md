@@ -55,7 +55,7 @@ Em produção os papéis são criados com senhas próprias (secret manager). Mig
 1. **`TenantContext`** (AsyncLocalStorage): a organização da operação em andamento.
 2. **Requisição autenticada** — `TenantMiddleware`: `AuthService.verify` valida o JWT pelo `@max-gateway/auth` (assinatura, emissor, **audiência da API**
    `AUTH_AUDIENCE`, vida ≤ 15 min, `iat`) e `resolvePrincipal` define a organização a partir da **participação registrada** (`OrgMembership`, alimentada pelos
-   eventos do control plane; `FixerTenantDirectory`), nunca do claim `organization`, que é só uma pista. Quem participa de uma só organização não precisa
+   eventos do control plane; `FixerTenantDirectory`), nunca do token. Quem participa de uma só organização não precisa
    informar nada; quem participa de várias envia `X-Org-Id` (sem ele: 400). **O cabeçalho só escolhe entre as organizações da própria pessoa; nunca concede
    acesso** (organização que não é dela = 404, idêntico ao inexistente). Token sem organização = 403. O papel da plataforma de cada pessoa
    (`viewer`/`stockist`/`price_manager`) é derivado das permissões de negócio dela (`catalog-platform/platform-roles.ts`).
@@ -89,7 +89,7 @@ A migração `20261012100000_multi_tenant` roda no lugar: todas as linhas existe
 
 O control plane cria, no realm único, uma **Organization** por oficina com `alias` = UUID da organização (por isso o claim carrega exatamente o id que o Fixer usa) e um usuário por membro (`max-gateway/platform/services/control-plane`, módulo `identity`; o realm é preparado por `scripts/keycloak-setup-realm.mjs`).
 
-- **O claim `organization` é só um atalho, nunca a autoridade.** O Keycloak 26.0.8 o coloca no token de quem está em UMA organização (8/8 logins), mas para quem está em VÁRIAS ele aparece de forma **intermitente** (em testes reais, de 3/8 a 7/8 logins, tanto no fluxo de senha quanto no de código de autorização), e só se o login pedir `organization:*` (web: `KEYCLOAK_ORGANIZATIONS=true`). Por isso a **participação** vem do control plane: a cada membro provisionado ele publica `identity.member_ready` (com o `sub` do Keycloak e o papel) e o Fixer grava em `OrgMembership` (com RLS). A API resolve as oficinas de um usuário como **claim ∪ participação**; um token sem claim continua funcionando.
+- **O token não diz a organização.** O Keycloak só autentica: o login pede `openid profile email` e o realm não tem mais escopo nem claim de organização (15/12/2026). As oficinas de uma pessoa vêm só do control plane, pelo diretório (`FixerTenantDirectory`, `/me/organizations`). Pedir `organization:*` no login derruba a entrada com `invalid_scope`. Regra: [INTEGRAR_CONTROL_PLANE.md](https://github.com/max-gateway/platform/blob/main/docs/INTEGRAR_CONTROL_PLANE.md).
 - Quem está em várias oficinas escolhe com `X-Org-Id` (sem o cabeçalho: 400; oficina que não é dele: 403). O cabeçalho só escolhe, nunca concede.
 - O client precisa ter o escopo `organization` como padrão (o script faz isso) e o realm, `organizationsEnabled`. O `infra/dev/realm-fixer-dev.json` já traz os dois para ambientes novos; o realm de dev que já existe no seu Keycloak **não foi alterado**: rode o script (`--realm fixer-dev --web-client fixer-web`) quando quiser.
 
@@ -99,27 +99,41 @@ O control plane cria, no realm único, uma **Organization** por oficina com `ali
 - Uma oficina só: entra direto. Várias: `/organizacoes` lista pelo nome, e a escolha grava o cookie `fixer_org` (httpOnly) por um **POST de formulário comum**, cuja resposta recarrega a página inteira (descarta o cache de dados da oficina anterior). "Trocar de oficina" fica no menu do usuário.
 - O cookie só é repassado como `X-Org-Id`; quem confere é a API, a cada chamada. Cookie de oficina que deixou de ser do usuário manda escolher de novo.
 
-## 6. Integração com o control plane (provisionamento e licença)
+## 6. Integração com o control plane (conta, acesso, licença e titular)
 
-O `ControlPlaneModule` (`apps/api/src/control-plane/`) liga o Fixer ao control plane da Max Gateway. Fica **desligado** sem `CONTROL_PLANE_URL`, `CONTROL_PLANE_API_KEY` (escopo `product`) e `RABBITMQ_URL`.
+Desde a F5.8 da spec `control-plane-contas-e-acesso` (repositório `platform`), o Fixer é **cliente** do control plane: conta, pessoas, papéis, acesso, licença e
+titular fiscal são decididos lá, e o Fixer só projeta o resultado ou o lê. O `ControlPlaneModule` (`apps/api/src/control-plane/`) usa `CONTROL_PLANE_URL`,
+`CONTROL_PLANE_API_KEY` (escopo `product`, presa ao `fixer`) e `RABBITMQ_URL`. **Sem eles o Fixer fecha**: sem licença conhecida o modo é `none` e ninguém
+entra (não existe mais instalação sem control plane nem `LICENSE_REQUIRED`).
 
-- **Consumidor** da fila `fixer.control-plane` (exchange `mg.control-plane`; `organization.created.v1`, `subscription.*.v1`, `entitlements.changed.v1`). Idempotente; falha reprocessa (5 tentativas) e depois vai para a `.dlq`.
-- `organization.created`: grava `OrgProfile` (slug e e-mail do dono) e cria o papel **Admin** com todas as permissões de `auth/permissions.catalog.ts`.
-- Eventos de assinatura/licença **do produto `fixer`**: buscam o snapshot em `GET /v1/orgs/{org}/entitlements`, **validam o JWS pelo JWKS** (assinatura, emissor, organização e produto) e gravam `OrgLicense`. O evento só avisa; a verdade é o snapshot. Um snapshot mais antigo nunca sobrescreve um mais novo.
-- **Dono vira Admin no primeiro login**: o usuário só existe depois do login, então `AuthService` chama `ensureOwnerAdmin` (e-mail igual ao do dono, usuário ainda sem papel). Só age uma vez.
-- **`LicenseGuard`** (global, depois da autenticação): `readonly` deixa passar GET/HEAD/OPTIONS e responde **402** `subscription_readonly` nas escritas; `none` responde 402 `subscription_inactive` em tudo. Se a janela de somente leitura acabou depois do último snapshot, vale `none`. Rotas públicas (portal do cliente final) não são checadas.
-- Sem linha em `OrgLicense` o acesso é livre (instalação legada). Em produção compartilhada defina `LICENSE_REQUIRED=true`: organização sem licença conhecida fica sem acesso.
-- Verificado ponta a ponta com o control plane real e RabbitMQ: cadastro da oficina → perfil, Admin e licença criados no Fixer; ativar, vencer, suspender, reativar e cancelar atualizam o modo em segundos.
+- **Projeção do diretório** (`FixerDirectoryStore`, `apps/api/src/tenancy/`): `OrgProfile` (slug, nome, situação, titular de cobrança) e `OrgMembership`
+  (acesso CALCULADO por namespace, papel na conta, situação e versão). Duas entradas com a mesma versão por membro: o `@max-gateway/directory-sync`
+  (`GET /v2/products/fixer/directory`, a cada `TENANT_SYNC_INTERVAL_MS`) e o evento `identity.member_access.v1`. O estado só é gravado se a versão não
+  regride; desativado vira marca `disabled` (não some), e um estado antigo chegando atrasado não o reativa. Saúde: `GET /health/tenant-sync`.
+- **Acesso por requisição**: `@max-gateway/auth` com `accepts` (namespaces do `control-plane.manifest.json`) e `accessOf` do `FixerTenantDirectory`.
+  `principal.scopes` são as permissões do namespace `fixer`; em `readonly` saem as de `effect=write` (regra do pacote, Q21). Rota nova com
+  `@RequirePermission` → declarar a permissão no manifesto e rodar `npm run check:manifest`.
+- **Licença** (`LicenseService`): eventos `subscription.*` e `entitlements.changed` do produto `fixer` buscam o snapshot ES256 (`ControlPlaneSnapshots`,
+  JWKS do control plane) e gravam `OrgLicense` (modo, versão e capacidades do namespace `fixer`); um snapshot mais antigo nunca sobrescreve um mais novo.
+  Evento perdido: a reconciliação do diretório traz o modo da conta e, se diverge do gravado, a licença é buscada de novo. O fim da janela só-leitura é
+  decidido pelo control plane (evento `entitlements.changed`), não pelo Fixer.
+- **`LicenseGuard`**: `readonly` responde **402** `subscription_readonly` nas escritas; `none` responde 402 `subscription_inactive` em tudo. Rotas públicas
+  (portal do cliente final) não são checadas.
+- **Tela Acessos** (`apps/api/src/access/README.md`): pessoas, papéis próprios e atribuições pela API de contas e acesso do control plane, com a chave do Fixer.
+- **Titular fiscal** (`FiscalPartyService`): a empresa da oficina é um titular da conta. `TenantFiscalSettings.partyId` guarda a escolha; CNPJ e razão social
+  são lidos no control plane (cache de 60 s, esquecido no evento `organization.parties.changed.v1`). O envio do certificado escolhe o titular com o CNPJ
+  dele e, se a conta ainda não o tem, o cadastra com a razão social da Receita.
 
-### Limites do plano e uso
+### Capacidades do plano e uso
 
-Os direitos do plano (`OrgLicense.entitlements`, definidos por produto na API admin do control plane) são aplicados pelo `PlanLimits`. **Chave ausente no plano = sem restrição**; `-1` = ilimitado; sem licença (instalação legada) nada é limitado.
+As capacidades (`OrgLicense.entitlements`) vêm do snapshot e são aplicadas pelo `PlanLimits`. A licença é completa: **chave ausente é erro de contrato**
+(503 `licence_contract`), nunca "sem restrição"; `null` numa cota = sem limite.
 
 | Chave | Tipo | Efeito no Fixer |
 |---|---|---|
-| `users` | limit | só um usuário **novo** entra se couber (usuários ativos); quem já existe sempre entra. Responde 402 `plan_limit_reached` no login |
-| `service_orders_per_month` | metered | `POST` de OS responde 402 `plan_limit_reached` quando as ordens do mês (fuso de Brasília) já atingiram o limite |
-| `fiscal` | flag | `false` bloqueia as rotas `/fiscal` e `/invoices` com 402 `feature_not_in_plan` (`@RequireFeature('fiscal')`) |
+| `fixer.users` | limit | convite, reativação e primeiro papel no Fixer conferem os assentos (pessoas ativas com alguma permissão do Fixer); 402 `plan_limit_reached` |
+| `fixer.service_orders_per_month` | limit | `POST` de OS responde 402 `plan_limit_reached` quando as ordens do mês (fuso de Brasília) já atingiram o limite |
+| `fixer.fiscal` | flag | `false` bloqueia as rotas fiscais com 402 `feature_not_in_plan` (`@RequireFeature(ENTITLEMENT.fiscal)`) |
 
 Duas criações simultâneas no último lugar podem passar uma acima do limite; é um limite comercial, sem lock global.
 
@@ -127,8 +141,7 @@ Duas criações simultâneas no último lugar podem passar uma acima do limite; 
 
 ## 7. O que NÃO está feito (próximas etapas)
 
-- **Mais direitos**: só `users`, `service_orders_per_month` e `fiscal` são aplicados. Novos limites (ex.: notas fiscais por mês) entram em `plan-limits.service.ts`.
-- **Web**: o login já pede `organization:*` (com `KEYCLOAK_ORGANIZATIONS=true`), mas falta o seletor de organização que envia o `X-Org-Id` para quem participa de mais de uma.
+- **Mais capacidades**: só `fixer.users`, `fixer.service_orders_per_month` e `fixer.fiscal` são aplicadas. Capacidade nova entra no `control-plane.manifest.json` e em `plan-limits.service.ts`.
 - **Infra**: Helm/Terraform ainda descrevem o modelo por oficina (que continua válido como `dedicated`); falta o deploy "compartilhado" (um release, N organizações) e a criação dos papéis de banco por secret.
 - **Serviços da plataforma** (`notifications`, `whatsapp`): aceitam `tenant` como texto livre, mas a checagem por `TENANT_SLUG` deles precisa ser relaxada no modo compartilhado.
 - **Integridade referencial entre organizações**: as FKs são por `id` (cuid, não adivinhável) e a RLS impede ler ou escrever o que é de outra organização, mas o banco não impede, por constraint, que uma linha referencie o `id` de outra organização. Um FK composto `(orgId, id)` fecharia isso, ao custo de migrar todas as relações.

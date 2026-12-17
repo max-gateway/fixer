@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { FakePrisma } from '../../../test/fiscal/fake-prisma.js';
+import { fakeParty } from '../../../test/fiscal/fake-party.js';
 import { makeAccessKey } from '../../../test/fiscal/nfe-xml.js';
 import type { CredentialMaterial } from '../credentials/credential.service.js';
 import type { EnvEventoResponse, EventResult } from '../parser/event-response.parser.js';
@@ -40,7 +41,7 @@ function setup(reply: (p: ManifestParams) => EnvEventoResponse | Error, count = 
   }
   const source = new FakeSource(reply);
   const credentials = { openMaterial: async () => material };
-  const service = new ManifestService(db as never, credentials as never, source);
+  const service = new ManifestService(db as never, fakeParty(() => db.settings?.cnpj ?? null), credentials as never, source);
   return { db, source, service, keys, inv: (k: string) => db.invoices.get(k)! };
 }
 
@@ -169,7 +170,7 @@ describe('ManifestService.runPending', () => {
 describe('ManifestService.manifestOne (botão manual)', () => {
   function manual(reply: (p: ManifestParams) => EnvEventoResponse | Error) {
     const s = setup(reply);
-    const service = new ManifestService(s.db as never, { openMaterial: async () => material } as never, s.source);
+    const service = new ManifestService(s.db as never, fakeParty(() => s.db.settings?.cnpj ?? null), { openMaterial: async () => material } as never, s.source);
     const id = `i-${s.keys[0]}`;
     return { ...s, service, id };
   }
@@ -199,7 +200,7 @@ describe('ManifestService.manifestOne (botão manual)', () => {
     await expect(service.manifestOne(id)).rejects.toMatchObject({ status: 409 });
   });
 
-  it('SEFAZ fora do ar → 502; sem CNPJ cadastrado → 503', async () => {
+  it('SEFAZ fora do ar → 502; sem empresa escolhida → 503', async () => {
     const down = manual(() => new SefazTransportError('Falha de rede/TLS: ETIMEDOUT'));
     await expect(down.service.manifestOne(down.id)).rejects.toMatchObject({ status: 502 });
     const noCnpj = manual((p) => lote(p.accessKeys.map((k) => ev(k, 135))));

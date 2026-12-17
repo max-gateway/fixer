@@ -1,5 +1,5 @@
+import { FiscalPartyService } from '../../control-plane/fiscal-party.service.js';
 import { BadGatewayException, ConflictException, Inject, Injectable, Logger, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
-import { TenantContext } from '../../tenancy/tenant-context.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { CredentialService, type CredentialMaterial } from '../credentials/credential.service.js';
 import type { EventResult } from '../parser/event-response.parser.js';
@@ -44,6 +44,7 @@ export class ManifestService {
 
   constructor(
     private readonly prisma: PrismaService,
+    private readonly party: FiscalPartyService,
     private readonly credentials: CredentialService,
     @Inject(DFE_SOURCE) private readonly source: DfeSource,
     @Optional() @Inject(GatewayClient) private readonly gateway: GatewayClient | null = null,
@@ -99,14 +100,14 @@ export class ManifestService {
     if (!invoice) throw new NotFoundException('Nota não encontrada');
     if (invoice.status !== 'SUMMARY') throw new ConflictException(`A nota já está ${invoice.status}; não há ciência a dar`);
 
-    const settings = await this.prisma.tenantFiscalSettings.findUnique({ where: { orgId: TenantContext.require() }, select: { cnpj: true } });
-    if (!settings?.cnpj) throw new ServiceUnavailableException('CNPJ da empresa não cadastrado');
-    if (this.gateway) return this.queueViaGateway(settings.cnpj, invoice.accessKey);
+    const party = await this.party.current();
+    if (!party) throw new ServiceUnavailableException('Empresa da oficina não escolhida');
+    if (this.gateway) return this.queueViaGateway(party.cnpj, invoice.accessKey);
     const material = await this.credentials.openMaterial();
 
     const summary = emptySummary();
     try {
-      const res = await this.source.manifest(material, { cnpj: settings.cnpj, accessKeys: [invoice.accessKey], now });
+      const res = await this.source.manifest(material, { cnpj: party.cnpj, accessKeys: [invoice.accessKey], now });
       if (res.batchStatus !== 128) {
         await this.reject({ ...invoice, manifestAttempts: 0 }, `${res.batchStatus} ${res.batchMotivo}`, now, summary);
       } else {

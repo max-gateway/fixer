@@ -1,5 +1,5 @@
 import { deleteJson, getJson, patchJson, postJson, putJson } from '@/lib/client-api';
-import type { AuditPage, Catalog, InviteInput, InviteResult, Me, MembersResponse, Role, RoleInput } from './types';
+import type { Catalog, InviteInput, InviteResult, Me, MembersResponse, Role, RoleInput } from './types';
 
 /** Como falar HTTP. Injetável: os testes e outros hosts (ex.: um backoffice) trocam o transporte sem tocar nos componentes. */
 export type Transport = {
@@ -28,20 +28,13 @@ export function createAccessApi(t: Transport = proxyTransport()) {
     catalog: () => t.get<Catalog>('/access/catalog', 'Não foi possível carregar as permissões.'),
     roles: () => t.get<Role[]>('/access/roles', 'Não foi possível carregar os papéis.'),
     members: () => t.get<MembersResponse>('/access/members', 'Não foi possível carregar as pessoas.'),
-    audit: (q: { cursor?: string | null; targetId?: string; take?: number } = {}) => {
-      const p = new URLSearchParams();
-      if (q.cursor) p.set('cursor', q.cursor);
-      if (q.targetId) p.set('targetId', q.targetId);
-      if (q.take) p.set('take', String(q.take));
-      return t.get<AuditPage>(`/access/audit?${p}`, 'Não foi possível carregar o histórico.');
-    },
 
     invite: (body: InviteInput) => t.post<InviteResult>('/access/members', body, 'Não foi possível enviar o convite.'),
-    setRoles: (sub: string, roleIds: string[]) => t.put<{ sub: string }>(`/access/members/${enc(sub)}/roles`, { roleIds }, 'Não foi possível salvar os papéis.'),
-    deactivate: (sub: string) => t.post(`/access/members/${enc(sub)}/deactivate`, {}, 'Não foi possível desativar.'),
-    reactivate: (sub: string) => t.post(`/access/members/${enc(sub)}/reactivate`, {}, 'Não foi possível reativar.'),
-    remove: (sub: string) => t.del(`/access/members/${enc(sub)}`, 'Não foi possível remover.'),
-    setupEmail: (sub: string) => t.post<{ sent: boolean; kind: 'invite' | 'password_reset' }>(`/access/members/${enc(sub)}/setup-email`, {}, 'Não foi possível enviar o e-mail.'),
+    setRoles: (userId: string, roleIds: string[]) => t.put<{ userId: string }>(`/access/members/${enc(userId)}/roles`, { roleIds }, 'Não foi possível salvar os papéis.'),
+    /** Volta a pessoa ao padrão do papel da conta (apaga os papéis atribuídos no Fixer). */
+    resetRoles: (userId: string) => t.del<{ userId: string }>(`/access/members/${enc(userId)}/roles`, 'Não foi possível voltar ao padrão.'),
+    deactivate: (userId: string) => t.post(`/access/members/${enc(userId)}/deactivate`, {}, 'Não foi possível desativar.'),
+    reactivate: (userId: string) => t.post(`/access/members/${enc(userId)}/reactivate`, {}, 'Não foi possível reativar.'),
 
     createRole: (body: RoleInput) => t.post<{ id: string }>('/access/roles', body, 'Não foi possível criar o papel.'),
     updateRole: (id: string, body: Partial<RoleInput>) => t.patch<{ id: string }>(`/access/roles/${enc(id)}`, body, 'Não foi possível salvar o papel.'),

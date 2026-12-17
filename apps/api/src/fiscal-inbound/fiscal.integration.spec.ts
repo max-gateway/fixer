@@ -1,4 +1,5 @@
 import { TEST_ORG } from '../../test/setup.js';
+import { fakeParty } from '../../test/fiscal/fake-party.js';
 import { tenantClient } from '../../test/db.js';
 import { PrismaClient } from '@fixer/db';
 import { acquireDbLock } from '../../test/fiscal/db-lock.js';
@@ -36,7 +37,7 @@ describe.skipIf(!URL)('Sincronização fiscal (Postgres, integração)', () => {
     await db.part.deleteMany({ where: { sku: { startsWith: 'ITEST-' } } });
     await db.fiscalSyncState.deleteMany();
     await db.fiscalCredential.deleteMany();
-    await db.tenantFiscalSettings.deleteMany({ where: { cnpj: TENANT } });
+    await db.tenantFiscalSettings.deleteMany();
     await db.user.deleteMany({ where: { id: USER } });
   };
 
@@ -61,7 +62,7 @@ describe.skipIf(!URL)('Sincronização fiscal (Postgres, integração)', () => {
     await cleanup();
     keys.clear();
     await db.user.create({ data: { id: USER, keycloakId: USER, name: 'Teste', email: 'itest-fiscal@x.test' } });
-    await db.tenantFiscalSettings.upsert({ where: { orgId: TEST_ORG }, create: { orgId: TEST_ORG, cnpj: TENANT, ufCode: 35 }, update: { cnpj: TENANT, ufCode: 35 } });
+    await db.tenantFiscalSettings.upsert({ where: { orgId: TEST_ORG }, create: { orgId: TEST_ORG, ufCode: 35 }, update: { ufCode: 35 } });
     await db.fiscalCredential.create({
       data: {
         orgId: TEST_ORG,
@@ -97,6 +98,7 @@ describe.skipIf(!URL)('Sincronização fiscal (Postgres, integração)', () => {
   const runnerFor = (prisma: PrismaClient, responses: string[]) =>
     new SyncRunner(
       prisma as never,
+      fakeParty(() => TENANT),
       { openMaterial: async () => material } as never,
       { distribute: async () => parseDistResponse(responses.shift()!), manifest: async () => ({ batchStatus: 128, batchMotivo: '', events: [] }) },
       { runPending: async () => ({ manifested: 0, rejected: 0, ignored: 0, aborted: null }) } as never,
@@ -216,6 +218,7 @@ describe.skipIf(!URL)('Sincronização fiscal (Postgres, integração)', () => {
     const slowRunner = (prisma: PrismaClient) =>
       new SyncRunner(
         prisma as never,
+        fakeParty(() => TENANT),
         { openMaterial: async () => material } as never,
         {
           distribute: async () => {
@@ -284,6 +287,7 @@ describe.skipIf(!URL)('Sincronização fiscal (Postgres, integração)', () => {
     const serviceWith = (reply: (keys: string[]) => EnvEventoResponse | Promise<EnvEventoResponse>) =>
       new ManifestService(
         db as never,
+        fakeParty(() => TENANT),
         { openMaterial: async () => material } as never,
         { ...noop, manifest: async (_m: unknown, p: { accessKeys: string[] }) => reply(p.accessKeys) } as never,
       );
@@ -345,8 +349,8 @@ describe.skipIf(!URL)('Sincronização fiscal (Postgres, integração)', () => {
         makeDistResponse({ cStat: 138, ultNSU: '1', maxNSU: '1', docs: [{ nsu: '1', schema: 'resNFe_v1.00.xsd', xml: makeResNfe(n.key) }] }),
         makeDistResponse({ cStat: 138, ultNSU: '2', maxNSU: '2', docs: [{ nsu: '2', schema: 'procNFe_v4.00.xsd', xml: n.xml }] }),
       ];
-      const manifest = new ManifestService(db as never, { openMaterial: async () => material } as never, source as never);
-      const runner = new SyncRunner(db as never, { openMaterial: async () => material } as never, source as never, manifest);
+      const manifest = new ManifestService(db as never, fakeParty(() => TENANT), { openMaterial: async () => material } as never, source as never);
+      const runner = new SyncRunner(db as never, fakeParty(() => TENANT), { openMaterial: async () => material } as never, source as never, manifest);
 
       await runner.runOnce();
       expect(manifestSeen).toEqual([n.key]);

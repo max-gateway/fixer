@@ -1,8 +1,10 @@
 import { HttpException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
+import { fakeParty } from '../../test/fiscal/fake-party.js';
 import { CostProfileProvider } from './cost-profile.provider.js';
 
-const prisma = (cnpj: string | null) => ({ tenantFiscalSettings: { findFirst: async () => (cnpj ? { cnpj } : null) } });
+/** Titular escolhido (o perfil de custo lê o CNPJ pelo FiscalPartyService). */
+const prisma = (cnpj: string | null) => fakeParty(() => cnpj);
 const client = (o: { enabled?: boolean; request?: (...a: unknown[]) => Promise<unknown> }) => ({ enabled: o.enabled ?? true, request: vi.fn(o.request ?? (async () => ({}))) });
 
 describe('CostProfileProvider', () => {
@@ -30,5 +32,7 @@ describe('CostProfileProvider', () => {
     expect(await new CostProfileProvider(prisma('x') as never, missing as never).forPricing()).toEqual({ status: 'NONE' });
     const down = client({ request: async () => Promise.reject(new HttpException('fora do ar', 502)) });
     expect(await new CostProfileProvider(prisma('x') as never, down as never).forPricing()).toEqual({ status: 'UNAVAILABLE' });
+    const cpDown = { current: async () => { throw new Error('control plane inacessível'); } };
+    expect(await new CostProfileProvider(cpDown as never, client({}) as never).forPricing()).toEqual({ status: 'UNAVAILABLE' });
   });
 });
