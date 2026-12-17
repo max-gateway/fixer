@@ -39,6 +39,16 @@ const Slug = z.string().regex(/^[a-z][a-z0-9]{1,31}$/, 'Conector inválido');
 const ClientId = z.string().regex(/^[a-z0-9][a-z0-9._-]{1,63}$/i, 'Uso inválido');
 const Fields = z.record(z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/, 'Campo inválido'), z.string().trim().max(4096));
 const Version = z.coerce.number({ invalid_type_error: 'Informe a versão da conta' }).int().min(0);
+/** Ceder o app para a prova (spec connections §4.3.1): um app existente (`appId`) ou um novo (`fields`), um dos dois, por 1 a 30 dias. */
+const AcceptProof = z
+  .object({
+    appId: z.string().uuid().optional(),
+    fields: Fields.optional(),
+    label: z.string().trim().min(1).max(80).optional(),
+    days: z.number().int().min(1, 'O prazo da cessão vai de 1 a 30 dias').max(30, 'O prazo da cessão vai de 1 a 30 dias').optional(),
+  })
+  .strict()
+  .refine((b) => (b.appId === undefined) !== (b.fields === undefined), { message: 'Escolha um app existente ou preencha os dados de um app novo' });
 const Connect = z
   .object({
     connector: Slug,
@@ -73,11 +83,11 @@ export class ConnectionsController {
 
   @Get()
   async overview(@Req() req: ConnectionsRequest) {
-    if (!this.page) return { enabled: false, categories: [], items: [], authorizationOutcomes: {}, accounts: [], apps: [], conditions: [] };
+    if (!this.page) return { enabled: false, categories: [], items: [], authorizationOutcomes: {}, accounts: [], apps: [], conditions: [], proofRequests: [] };
     const who = callerOf(req);
     return this.run(async (m) => {
-      const [catalog, accounts, apps, conditions] = await Promise.all([m.catalog(who), m.accounts(who), m.apps(who), m.conditions(who)]);
-      return { enabled: true, ...catalog!.catalog, accounts: accounts.filter((a) => a.state !== 'revoked'), apps, conditions };
+      const [catalog, accounts, apps, conditions, proofRequests] = await Promise.all([m.catalog(who), m.accounts(who), m.apps(who), m.conditions(who), m.proofRequests(who)]);
+      return { enabled: true, ...catalog!.catalog, accounts: accounts.filter((a) => a.state !== 'revoked'), apps, conditions, proofRequests };
     });
   }
 
@@ -154,5 +164,30 @@ export class ConnectionsController {
       if (current) return m.rotateAppSecret(who, current.id, current.version, fields);
       return m.createApp(who, { connector: slug, label: `${slug}-${Date.now().toString(36)}`, fields });
     });
+  }
+
+  /** Cede um app da oficina ao operador da plataforma para a prova de um conector (§4.3.1). Ceder é consentir: vai com o token da pessoa. */
+  @Post('proof-requests/:id/accept')
+  @HttpCode(200)
+  acceptProof(@Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @Req() req: ConnectionsRequest) {
+    const input = parse(AcceptProof, body);
+    const who = callerOf(req);
+    const app = input.appId ? { appId: input.appId } : { app: { label: input.label ?? `cedido-${Date.now().toString(36)}`, fields: input.fields! } };
+    return this.run((m) => m.acceptProofRequest(who, id, { ...app, ...(input.days !== undefined ? { days: input.days } : {}) }));
+  }
+
+  @Post('proof-requests/:id/decline')
+  @HttpCode(200)
+  declineProof(@Param('id', ParseUUIDPipe) id: string, @Req() req: ConnectionsRequest) {
+    const who = callerOf(req);
+    return this.run((m) => m.declineProofRequest(who, id));
+  }
+
+  /** Revoga a cessão a qualquer momento (encerra a prova aberta com o app). */
+  @Post('proof-requests/:id/revoke')
+  @HttpCode(200)
+  revokeProof(@Param('id', ParseUUIDPipe) id: string, @Req() req: ConnectionsRequest) {
+    const who = callerOf(req);
+    return this.run((m) => m.revokeProofRequest(who, id));
   }
 }

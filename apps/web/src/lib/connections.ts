@@ -14,6 +14,18 @@ export type AccountStatus = { label: string; tone: 'ok' | 'warn' | 'bad' | 'mute
 export type Account = { id: string; connector: string; label: string; state: string; status: AccountStatus; displayName: string | null; externalId: string | null; version: number };
 export type App = { id: string; connector: string; label: string; source: 'organization' | 'platform'; status: string; version: number };
 export type Condition = { key: string; title: string; reason: string; state: 'open' | 'resolved'; refs: Record<string, string> };
+/** Pedido da plataforma para a oficina ceder um app para provar um conector (spec connections §4.3.1). */
+export type ProofRequest = {
+  id: string;
+  connector: string;
+  state: 'requested' | 'granted' | 'declined' | 'cancelled' | 'revoked';
+  expired: boolean;
+  note: string | null;
+  expiresAt: string;
+  appId: string | null;
+  appFields?: Field[] | null;
+  redirectUri?: string | null;
+};
 export type AuthorizationOutcomes = Record<string, { kind: 'ok' | 'error'; message: string }>;
 export type ConnectionsOverview = {
   enabled: boolean;
@@ -23,6 +35,7 @@ export type ConnectionsOverview = {
   accounts: Account[];
   apps: App[];
   conditions: Condition[];
+  proofRequests?: ProofRequest[];
 };
 export type UseStatus = 'on' | 'off' | 'available' | 'upgrade_available';
 export type AccountUses = { accountId: string; connector: string; items: (Use & { status: UseStatus })[] };
@@ -68,3 +81,21 @@ export function returnOutcome(params: URLSearchParams, outcomes: AuthorizationOu
 
 /** Pendências abertas que citam a conta. */
 export const conditionsOf = (conditions: Condition[], accountId: string) => conditions.filter((c) => c.state !== 'resolved' && Object.values(c.refs ?? {}).includes(accountId));
+
+export type OpenProofRequest = ProofRequest & { connectorName: string; ownApps: App[]; grantedApp: App | null };
+
+/**
+ * Pedidos de prova que pedem ação agora: os pedidos ainda no prazo (ceder ou recusar) e as cessões vivas (revogar). Vencido e encerrado saem: o serviço lê o
+ * prazo, não varre. O nome do conector vem do catálogo quando ele está lá (um conector novo só tem o identificador).
+ */
+export function openProofRequests(requests: ProofRequest[] | undefined, items: Connector[], apps: App[], now = Date.now()): OpenProofRequest[] {
+  const names = new Map(items.map((i) => [i.slug, i.presentation.name]));
+  return (requests ?? [])
+    .filter((r) => (r.state === 'requested' || r.state === 'granted') && !r.expired && new Date(r.expiresAt).getTime() > now)
+    .map((r) => ({
+      ...r,
+      connectorName: names.get(r.connector) ?? r.connector,
+      ownApps: apps.filter((a) => a.connector === r.connector && a.source === 'organization' && a.status === 'active'),
+      grantedApp: r.appId ? (apps.find((a) => a.id === r.appId) ?? null) : null,
+    }));
+}

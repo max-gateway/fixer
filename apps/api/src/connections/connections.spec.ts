@@ -28,6 +28,10 @@ describe('ConnectionsController', () => {
     createApp: vi.fn(),
     rotateAppSecret: vi.fn(),
     ensureReturnUrl: vi.fn(),
+    proofRequests: vi.fn(),
+    acceptProofRequest: vi.fn(),
+    declineProofRequest: vi.fn(),
+    revokeProofRequest: vi.fn(),
   };
   const controller = (page: unknown = { management: m, config: { returnUrl: RETURN } }) => new ConnectionsController(page as never);
   beforeEach(() => {
@@ -36,6 +40,7 @@ describe('ConnectionsController', () => {
     m.accounts.mockResolvedValue([{ id: ACC, state: 'active' }, { id: 'x', state: 'revoked' }]);
     m.apps.mockResolvedValue([]);
     m.conditions.mockResolvedValue([]);
+    m.proofRequests.mockResolvedValue([]);
   });
 
   it('a oficina vem do Principal e o token é o da pessoa', async () => {
@@ -83,6 +88,24 @@ describe('ConnectionsController', () => {
     m.apps.mockResolvedValue([]);
     await controller().saveApp('olx', { fields: { clientId: '1', clientSecret: 's' } }, req);
     expect(m.createApp).toHaveBeenCalledWith(WHO, expect.objectContaining({ connector: 'olx' }));
+  });
+
+  it('pedido de prova (§4.3.1): a visão traz os pedidos; ceder com app existente ou novo e prazo, recusar e revogar, com o token da pessoa', async () => {
+    const G = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const APP = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    m.proofRequests.mockResolvedValue([{ id: G, state: 'requested' }]);
+    expect((await controller().overview(req)).proofRequests).toEqual([{ id: G, state: 'requested' }]);
+    await controller().acceptProof(G, { appId: APP, days: 7 }, req);
+    expect(m.acceptProofRequest).toHaveBeenLastCalledWith(WHO, G, { appId: APP, days: 7 });
+    await controller().acceptProof(G, { fields: { clientId: ' 1 ', clientSecret: 's' }, label: 'Oficina' }, req);
+    expect(m.acceptProofRequest).toHaveBeenLastCalledWith(WHO, G, { app: { label: 'Oficina', fields: { clientId: '1', clientSecret: 's' } } });
+    expect(() => controller().acceptProof(G, {}, req)).toThrow();
+    expect(() => controller().acceptProof(G, { appId: APP, fields: { a: 'b' } }, req)).toThrow();
+    expect(() => controller().acceptProof(G, { appId: APP, days: 31 }, req)).toThrow();
+    await controller().declineProof(G, req);
+    expect(m.declineProofRequest).toHaveBeenCalledWith(WHO, G);
+    await controller().revokeProof(G, req);
+    expect(m.revokeProofRequest).toHaveBeenCalledWith(WHO, G);
   });
 
   it('erro do serviço: recusa de regra leva a mensagem; o resto vira 503', () => {

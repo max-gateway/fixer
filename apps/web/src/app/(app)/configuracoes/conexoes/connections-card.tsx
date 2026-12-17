@@ -19,11 +19,13 @@ import {
   type ConnectionsOverview,
   type Field,
   groupByCategory,
+  openProofRequests,
   returnOutcome,
   type Started,
 } from '@/lib/connections';
 import { cn } from '@/lib/utils';
 import { complete, ConnectDialog, type ConnectInput, FieldInputs } from './connect-dialog';
+import { ProofRequests } from './proof-requests';
 
 export const CONNECTIONS_KEY = ['connections'] as const;
 const TONE = {
@@ -120,6 +122,7 @@ export function ConnectionsCard() {
         </p>
       )}
       {data && !data.enabled && <p className="rounded-lg bg-muted/50 p-4 text-sm text-muted-foreground">Conexões ainda não está disponível neste ambiente.</p>}
+      {data?.enabled && <ProofRequests requests={openProofRequests(data.proofRequests, data.items, data.apps)} queryKey={CONNECTIONS_KEY} />}
       {data?.enabled && data.items.length === 0 && <p className="rounded-lg bg-muted/50 p-4 text-sm text-muted-foreground">Nenhum conector disponível ainda.</p>}
 
       {data?.enabled &&
